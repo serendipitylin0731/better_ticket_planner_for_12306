@@ -1,0 +1,70 @@
+{
+  "note": "仅用于自动化测试的虚构时刻，不属于运行数据",
+  "city_groups": {
+    "甲城": ["甲城站", "甲城东站"],
+    "乙城": ["乙城站", "乙城东站"],
+    "换乘枢纽": ["中转站", "夜间换乘站"],
+    "其他": ["夜终点"]
+  },
+  "services": [
+    {
+      "train_no": "G100",
+      "service_date": "2026-09-20",
+      "stops": [
+        {"station": "甲城站", "arrival": null, "departure": "08:00", "day": 0},
+        {"station": "甲城东站", "arrival": "08:12", "departure": "08:15", "day": 0},
+        {"station": "中转站", "arrival": "09:00", "departure": "09:05", "day": 0},
+        {"station": "乙城站", "arrival": "10:30", "departure": "10:33", "day": 0},
+        {"station": "乙城东站", "arrival": "10:45", "departure": null, "day": 0}
+      ]
+    },
+    {
+      "train_no": "D200",
+      "service_date": "2026-09-20",
+      "stops": [
+        {"station": "甲城东站", "arrival": null, "departure": "08:30", "day": 0},
+        {"station": "中转站", "arrival": "09:20", "departure": null, "day": 0}
+      ]
+    },
+    {
+      "train_no": "G201",
+      "service_date": "2026-09-20",
+      "stops": [
+        {"station": "中转站", "arrival": null, "departure": "09:40", "day": 0},
+        {"station": "乙城东站", "arrival": "10:20", "departure": null, "day": 0}
+      ]
+    },
+    {
+      "train_no": "C210",
+      "service_date": "2026-09-20",
+      "stops": [
+        {"station": "中转站", "arrival": null, "departure": "09:30", "day": 0},
+        {"station": "乙城站", "arrival": "10:10", "departure": null, "day": 0}
+      ]
+    },
+    {
+      "train_no": "K300",
+      "service_date": "2026-09-20",
+      "stops": [
+        {"station": "甲城站", "arrival": null, "departure": "07:00", "day": 0},
+        {"station": "乙城站", "arrival": "11:30", "departure": null, "day": 0}
+      ]
+    },
+    {
+      "train_no": "K901",
+      "service_date": "2026-09-20",
+      "stops": [
+        {"station": "甲城站", "arrival": null, "departure": "23:30", "day": 0},
+        {"station": "夜间换乘站", "arrival": "00:30", "departure": null, "day": 1}
+      ]
+    },
+    {
+      "train_no": "D902",
+      "service_date": "2026-09-21",
+      "stops": [
+        {"station": "夜间换乘站", "arrival": null, "departure": "00:50", "day": 0},
+        {"station": "夜终点", "arrival": "01:30", "departure": null, "day": 0}
+      ]
+    }
+  ]
+}

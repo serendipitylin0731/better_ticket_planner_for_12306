@@ -1,0 +1,20 @@
+# Android 个人侧载包
+
+该工程将现有铁路行程规划 Web UI 和 Python 后端一起打入单个 Android APK。WebView 只访问应用进程内的 `127.0.0.1` 随机端口；APK 仅包含 `arm64-v8a`，最低 API 24，并内置当前 `output_gtfs.zip`。应用每次启动或从后台重新进入前台时都会在后台尝试更新静态数据；更新失败时继续使用内置或上次成功的数据。
+
+## 已生成文件
+
+- `../dist/ticket-plan-hyperos-arm64-v0.7.4-debug.apk`
+- `../dist/ticket-plan-hyperos-arm64-v0.7.4-debug.apk.sha256`
+
+该包使用 Android 标准 debug 签名，仅用于个人手机侧载。若以后需要公开发布，应改用长期保存的 release 密钥并提高版本号。
+
+## 离线重建
+
+仓库根目录的 `.android-build` 已准备好 JDK 17、Gradle 8.11.1、Android SDK 34/35 和依赖缓存时，运行：
+
+```bash
+scripts/build_android.sh
+```
+
+脚本使用 Gradle 离线模式，并直接使用本地 Build Tools 35 的 `aapt2`，不会访问 Google 的 SDK 元数据接口。若换到一台全新的电脑，需要先安装 JDK 17、Android SDK Platform 35、Build Tools 34/35，并在线解析一次 Gradle 与 Chaquopy 依赖。

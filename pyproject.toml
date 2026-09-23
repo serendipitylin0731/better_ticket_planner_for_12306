@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ticket-plan"
+version = "0.7.4"
+description = "A deterministic railway journey planning core"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [{name = "ticket-plan contributors"}]
+dependencies = ["pypinyin>=0.55,<1"]
+
+[project.scripts]
+ticket-plan = "ticket_plan.cli:main"
+ticket-plan-sync = "ticket_plan.sync_cli:main"
+ticket-plan-web = "ticket_plan.webapp:main"
+ticket-plan-import-gtfs = "ticket_plan.gtfs_cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ticket_plan = ["web_static/*"]

@@ -1,0 +1,28 @@
+{
+  "status": true,
+  "httpstatus": 200,
+  "data": {
+    "data": [
+      {
+        "station_name": "甲城站",
+        "station_train_code": "G531",
+        "station_no": "01",
+        "arrive_time": "----",
+        "start_time": "23:30"
+      },
+      {
+        "station_name": "中转站",
+        "station_no": "02",
+        "arrive_time": "00:10",
+        "start_time": "00:20"
+      },
+      {
+        "station_name": "乙城站",
+        "station_no": "03",
+        "arrive_time": "01:30",
+        "start_time": "01:30"
+      }
+    ]
+  }
+}
+

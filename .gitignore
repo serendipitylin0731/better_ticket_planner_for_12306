@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.coverage
+.pytest_cache/
+.mypy_cache/
+.cache/
+.android-build/
+android/.gradle/
+android/local.properties
+android/app/build/
+data/community-gtfs-*.json

@@ -1,0 +1,950 @@
+import json
+import tempfile
+import threading
+import unittest
+from datetime import date, datetime
+from http import HTTPStatus
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from ticket_plan.webapp import (
+    CommunityDataService,
+    CommunityDataUpdater,
+    DatasetRepository,
+    LiveDataService,
+    PlanningService,
+    WebInputError,
+    _handler_class,
+    build_parser,
+    create_server,
+)
+from ticket_plan.rail12306 import parse_station_names
+from ticket_plan.models import Stop, TrainService
+from ticket_plan.providers import timetable_document
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = ROOT / "tests/fixtures"
+
+
+class DatasetRepositoryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.repository = DatasetRepository(DATA_DIR)
+
+    def test_lists_and_loads_sample_dataset(self) -> None:
+        self.assertIn("sample_timetable.json", self.repository.names())
+        snapshot = self.repository.load("sample_timetable.json")
+        self.assertEqual(7, len(snapshot.services))
+        self.assertEqual(("甲城东站", "甲城站"), snapshot.groups["甲城"])
+
+    def test_rejects_path_traversal(self) -> None:
+        with self.assertRaisesRegex(WebInputError, "名称无效"):
+            self.repository.load("../DESIGN.md")
+
+    def test_cache_reuses_unchanged_snapshot(self) -> None:
+        first = self.repository.load("sample_timetable.json")
+        second = self.repository.load("sample_timetable.json")
+        self.assertIs(first, second)
+
+    def test_runtime_data_directory_has_no_fictional_sample(self) -> None:
+        self.assertNotIn(
+            "sample_timetable.json", DatasetRepository(ROOT / "data").names()
+        )
+
+
+class PlanningServiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.service = PlanningService(DatasetRepository(DATA_DIR))
+
+    def payload(self, **overrides: object) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "dataset": "sample_timetable.json",
+            "date": "2026-09-20",
+            "origins": ["甲城站", "甲城东站"],
+            "destinations": ["乙城站", "乙城东站"],
+            "max_transfers": 1,
+            "train_types": ["G", "D", "C", "Z", "T", "K", "OTHER"],
+            "min_transfer": 15,
+            "max_transfer": 360,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_plans_and_serializes_journey_legs(self) -> None:
+        result = self.service.plan(self.payload())
+        self.assertGreater(result["count"], 0)
+        journeys = result["journeys"]
+        transferred = next(
+            item
+            for item in journeys
+            if [leg["train_no"] for leg in item["legs"]] == ["D200", "G201"]
+        )
+        self.assertEqual(20, transferred["legs"][1]["wait_minutes"])
+        for journey in journeys:
+            for option in (*journey["origin_options"], *journey["destination_options"]):
+                self.assertEqual({"station", "time"}, set(option))
+
+    def test_plans_through_ordered_origin_and_destination_groups(self) -> None:
+        result = self.service.plan(
+            self.payload(
+                origin_groups=[["甲城站"], ["甲城东站"]],
+                destination_groups=[["中转站"], ["乙城东站"]],
+                max_transfers=0,
+            )
+        )
+        self.assertEqual(
+            [["G100"]],
+            [[leg["train_no"] for leg in journey["legs"]] for journey in result["journeys"]],
+        )
+        self.assertEqual(
+            ["A2", "B1"],
+            [group["label"] for group in result["journeys"][0]["waypoint_groups"]],
+        )
+        self.assertEqual("A1", result["journeys"][0]["origin_group_label"])
+        self.assertEqual("B2", result["journeys"][0]["destination_group_label"])
+
+    def test_serializes_all_optional_waypoints_on_the_same_train(self) -> None:
+        result = self.service.plan(
+            self.payload(
+                origin_groups=[["甲城站"]],
+                destination_groups=[
+                    ["甲城东站", "中转站"],
+                    ["乙城东站"],
+                ],
+                max_transfers=0,
+            )
+        )
+        journey = next(
+            item
+            for item in result["journeys"]
+            if [leg["train_no"] for leg in item["legs"]] == ["G100"]
+        )
+        self.assertEqual(
+            ["甲城东站", "中转站"],
+            [item["station"] for item in journey["waypoint_groups"][0]["options"]],
+        )
+
+    def test_rejects_when_every_selected_origin_is_unavailable(self) -> None:
+        with self.assertRaisesRegex(WebInputError, "没有可用的已选出发站"):
+            self.service.plan(self.payload(origins=["火星站"]))
+
+    def test_rejects_when_every_selected_destination_is_unavailable(self) -> None:
+        with self.assertRaisesRegex(WebInputError, "没有可用的已选到达站"):
+            self.service.plan(self.payload(destinations=["火星站"]))
+
+    def test_ignores_individually_unavailable_selected_endpoints(self) -> None:
+        result = self.service.plan(
+            self.payload(
+                origins=["甲城站", "火星始发站"],
+                destinations=["乙城站", "火星到达站"],
+            )
+        )
+
+        self.assertGreater(result["count"], 0)
+
+    def test_rejects_overlapping_endpoints(self) -> None:
+        with self.assertRaisesRegex(WebInputError, "overlap"):
+            self.service.plan(
+                self.payload(origins=["甲城站"], destinations=["甲城站"])
+            )
+
+    def test_community_snapshot_is_rebased_to_selected_date(self) -> None:
+        source = DatasetRepository(DATA_DIR).load("sample_timetable.json")
+        document = timetable_document(
+            source.services,
+            metadata={"source": "community static GTFS"},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "community-gtfs-latest.json"
+            path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+            service = PlanningService(DatasetRepository(directory))
+            result = service.plan(
+                self.payload(
+                    dataset=path.name,
+                    date="2026-09-22",
+                    max_transfers=0,
+                )
+            )
+
+        self.assertGreater(result["count"], 0)
+        self.assertTrue(
+            all(
+                journey["departure"].startswith("2026-09-22")
+                for journey in result["journeys"]
+            )
+        )
+
+
+class LiveDataValidationTests(unittest.TestCase):
+    def test_static_transfer_suggestion_returns_three_best_distinct_hubs(self) -> None:
+        service_date = date(2026, 9, 20)
+
+        def moment(hour: int, minute: int) -> datetime:
+            return datetime(2026, 9, 20, hour, minute)
+
+        services = []
+        for index, (hub, destination_minute) in enumerate(
+            (("枢纽一", 0), ("枢纽二", 10), ("枢纽三", 20), ("枢纽四", 30)),
+            start=1,
+        ):
+            services.extend(
+                (
+                    TrainService(
+                        f"A{index}",
+                        service_date,
+                        (
+                            Stop("始发站", None, moment(8, 0)),
+                            Stop(hub, moment(9, 0), None),
+                        ),
+                    ),
+                    TrainService(
+                        f"B{index}",
+                        service_date,
+                        (
+                            Stop(hub, None, moment(9, 15)),
+                            Stop("终到站", moment(10, destination_minute), None),
+                        ),
+                    ),
+                )
+            )
+        document = timetable_document(
+            services,
+            metadata={"source": "community static GTFS"},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "community-gtfs-latest.json"
+            path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+            service = LiveDataService(directory)
+
+            result = service._suggest_transfer_vias(
+                {"min_transfer": 15, "max_transfer": 360},
+                ("始发站",),
+                ("终到站",),
+            )
+
+        self.assertEqual(("枢纽一", "枢纽二", "枢纽三"), result)
+
+    def test_static_transfer_suggestion_uses_fastest_one_transfer_hub(self) -> None:
+        source = DatasetRepository(DATA_DIR).load("sample_timetable.json")
+        document = timetable_document(
+            source.services,
+            metadata={"source": "community static GTFS"},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "community-gtfs-latest.json"
+            path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+            service = LiveDataService(directory)
+            payload = {
+                "train_types": ["G", "D", "C", "Z", "T", "K", "OTHER"],
+                "min_transfer": 15,
+                "max_transfer": 360,
+            }
+
+            first = service._suggest_transfer_vias(
+                payload,
+                ("甲城站", "甲城东站"),
+                ("乙城站", "乙城东站"),
+            )
+            cached_planner = service._transfer_planner
+            second = service._suggest_transfer_vias(
+                payload,
+                ("甲城站", "甲城东站"),
+                ("乙城站", "乙城东站"),
+            )
+
+        self.assertEqual(("中转站",), first)
+        self.assertEqual(first, second)
+        self.assertIs(cached_planner, service._transfer_planner)
+
+    def test_catalog_is_hierarchical_and_sorted_by_pinyin(self) -> None:
+        catalog = parse_station_names(
+            (ROOT / "tests/fixtures/station_name.js").read_text(encoding="utf-8")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory)
+            service._client = Mock()
+            service._client.station_catalog.return_value = catalog
+            result = service.catalog()
+            cached = service.catalog()
+        self.assertEqual(["甲城", "乙城", "中转城"], [item["name"] for item in result["cities"]])
+        self.assertEqual(["J", "Y", "Z"], [item["initial"] for item in result["cities"]])
+        self.assertEqual(
+            {"name", "code", "pinyin", "initials"},
+            set(result["cities"][0]["stations"][0]),
+        )
+        self.assertIs(result, cached)
+        service._client.station_catalog.assert_called_once_with()
+
+    def test_catalog_is_reused_while_cleanup_runs_once_after_date_changes(self) -> None:
+        catalog = parse_station_names(
+            (ROOT / "tests/fixtures/station_name.js").read_text(encoding="utf-8")
+        )
+        current = [date(2026, 9, 20)]
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: current[0])
+            service._client = Mock()
+            service._client.http.prune_before.return_value = 0
+            service._client.station_catalog.return_value = catalog
+
+            first = service.catalog()
+            second = service.catalog()
+            current[0] = date(2026, 9, 21)
+            third = service.catalog()
+
+        self.assertIs(first, second)
+        self.assertIs(first, third)
+        service._client.station_catalog.assert_called_once_with()
+        self.assertEqual(
+            [
+                ((date(2026, 9, 20),), {}),
+                ((date(2026, 9, 21),), {}),
+            ],
+            service._client.http.prune_before.call_args_list,
+        )
+
+    def test_selector_list_normalizes_and_deduplicates(self) -> None:
+        self.assertEqual(
+            ("北京", "北京南"),
+            LiveDataService._selector_list([" 北京 ", "北京", "北京南"], "出发地"),
+        )
+
+    def test_selector_list_requires_a_value(self) -> None:
+        with self.assertRaisesRegex(WebInputError, "请填写目的地"):
+            LiveDataService._selector_list([], "目的地")
+
+    def test_sync_persists_normalized_live_dataset(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+        fake_provider = Mock()
+        fake_provider.load.return_value = services
+        fake_provider.metadata = SimpleNamespace(
+            fetched_at=None,
+            response_count=4,
+            cached_count=1,
+            stale=False,
+        )
+        fake_provider.resolved_origins = ("甲城站",)
+        fake_provider.resolved_destinations = ("乙城站",)
+        fake_provider.resolved_vias = ()
+        fake_provider.resolved_groups = {
+            "甲城": ("甲城站", "甲城东站"),
+            "乙城": ("乙城站", "乙城东站"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(
+                directory, today=lambda: date(2026, 9, 20)
+            )
+            service._client.http.prune_before = Mock(return_value=3)
+            with patch(
+                "ticket_plan.webapp.Rail12306Provider", return_value=fake_provider
+            ) as provider_factory:
+                result = service.sync(
+                    {
+                        "date": "2026-09-20",
+                        "origins": ["甲城站"],
+                        "destinations": ["乙城站"],
+                        "vias": [],
+                    }
+                )
+            snapshot = DatasetRepository(directory).load(result["dataset"])
+        self.assertEqual(len(services), len(snapshot.services))
+        self.assertEqual(("甲城东站", "甲城站"), snapshot.groups["甲城"])
+        self.assertTrue(provider_factory.call_args.kwargs["exact_endpoints"])
+        self.assertEqual(["甲城站"], result["origins"])
+        self.assertEqual(["乙城站"], result["destinations"])
+        self.assertEqual(3, result["metadata"]["expired_cache_files"])
+        self.assertEqual(0, result["metadata"]["expired_snapshot_files"])
+        service._client.http.prune_before.assert_called_once_with(date(2026, 9, 20))
+
+    def test_sync_unions_ordered_waypoints_with_transfer_hubs(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+
+        def provider_for(*args: object, **kwargs: object) -> Mock:
+            via = kwargs["via_stations"][0]
+            provider = Mock()
+            provider.load.return_value = services
+            provider.metadata = SimpleNamespace(
+                fetched_at=None, response_count=1, cached_count=0, stale=False
+            )
+            provider.resolved_vias = (via,)
+            provider.resolved_groups = {}
+            return provider
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: date(2026, 9, 20))
+            service._client.http.prune_before = Mock(return_value=0)
+            with (
+                patch.object(
+                    service, "_suggest_transfer_vias", return_value=("自动枢纽",)
+                ),
+                patch(
+                    "ticket_plan.webapp.Rail12306Provider", side_effect=provider_for
+                ) as factory,
+            ):
+                result = service.sync({
+                    "date": "2026-09-20",
+                    "origin_groups": [["甲城站"], ["甲城东站"]],
+                    "destination_groups": [["中转站"], ["乙城东站"]],
+                    "vias": ["用户枢纽"],
+                    "max_transfers": 1,
+                })
+
+        self.assertEqual(
+            [
+                ("自动枢纽",),
+                ("用户枢纽",),
+                ("甲城东站",),
+                ("中转站",),
+            ],
+            [call.kwargs["via_stations"] for call in factory.call_args_list],
+        )
+        self.assertTrue(all(
+            call.kwargs["origins"] == ("甲城站",)
+            and call.kwargs["destinations"] == ("乙城东站",)
+            for call in factory.call_args_list
+        ))
+        self.assertEqual([["甲城站"], ["甲城东站"]], result["origin_groups"])
+        self.assertEqual([["中转站"], ["乙城东站"]], result["destination_groups"])
+        self.assertEqual(
+            ["甲城东站", "中转站"],
+            result["metadata"]["required_via_stations"],
+        )
+
+    def test_sync_queries_each_suggested_hub_separately(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+        hubs = ("中转站", "枢纽二", "枢纽三")
+
+        def provider_for(*args: object, **kwargs: object) -> Mock:
+            via = kwargs["via_stations"][0]
+            fake_provider = Mock()
+            fake_provider.load.return_value = services
+            fake_provider.metadata = SimpleNamespace(
+                fetched_at=None,
+                response_count=6,
+                cached_count=2,
+                stale=False,
+            )
+            fake_provider.resolved_origins = ("甲城站",)
+            fake_provider.resolved_destinations = ("乙城站",)
+            fake_provider.resolved_vias = (via,)
+            fake_provider.resolved_groups = {
+                "甲城站": ("甲城站",),
+                "乙城站": ("乙城站",),
+                via: (via,),
+            }
+            return fake_provider
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(
+                directory, today=lambda: date(2026, 9, 20)
+            )
+            service._client.http.prune_before = Mock(return_value=0)
+            with (
+                patch.object(
+                    service,
+                    "_suggest_transfer_vias",
+                    return_value=hubs,
+                ) as suggest,
+                patch(
+                    "ticket_plan.webapp.Rail12306Provider",
+                    side_effect=provider_for,
+                ) as provider_factory,
+            ):
+                result = service.sync(
+                    {
+                        "date": "2026-09-20",
+                        "origins": ["甲城站"],
+                        "destinations": ["乙城站"],
+                        "vias": [],
+                        "max_transfers": 1,
+                    }
+                )
+
+        suggest.assert_called_once()
+        self.assertEqual(
+            [(hub,) for hub in hubs],
+            [item.kwargs["via_stations"] for item in provider_factory.call_args_list],
+        )
+        self.assertTrue(
+            all(item.kwargs["exact_vias"] for item in provider_factory.call_args_list)
+        )
+        self.assertEqual(list(hubs), result["metadata"]["auto_via_stations"])
+        self.assertEqual(list(hubs), result["metadata"]["via_stations"])
+        self.assertEqual(18, result["metadata"]["response_count"])
+        self.assertEqual(6, result["metadata"]["cached_count"])
+
+    def test_sync_unions_suggested_and_selected_hubs_without_duplicates(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+
+        def provider_for(*args: object, **kwargs: object) -> Mock:
+            via = kwargs["via_stations"][0]
+            provider = Mock()
+            provider.load.return_value = services
+            provider.metadata = SimpleNamespace(
+                fetched_at=None, response_count=1, cached_count=0, stale=False
+            )
+            provider.resolved_origins = ("甲城站",)
+            provider.resolved_destinations = ("乙城站",)
+            provider.resolved_vias = (via,)
+            provider.resolved_groups = {via: (via,)}
+            return provider
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: date(2026, 9, 20))
+            service._client.http.prune_before = Mock(return_value=0)
+            with (
+                patch.object(service, "_suggest_transfer_vias", return_value=(
+                    "中转站", "枢纽二", "枢纽三"
+                )) as suggest,
+                patch("ticket_plan.webapp.Rail12306Provider", side_effect=provider_for) as factory,
+            ):
+                result = service.sync({
+                    "date": "2026-09-20",
+                    "origins": ["甲城站"],
+                    "destinations": ["乙城站"],
+                    "vias": ["中转站", "用户枢纽"],
+                    "max_transfers": 1,
+                })
+
+        suggest.assert_called_once()
+        self.assertEqual(
+            [("中转站",), ("枢纽二",), ("枢纽三",), ("用户枢纽",)],
+            [call.kwargs["via_stations"] for call in factory.call_args_list],
+        )
+        self.assertEqual(["中转站", "用户枢纽"], result["metadata"]["selected_via_stations"])
+        self.assertEqual(4, result["metadata"]["response_count"])
+
+    def test_sync_rejects_vias_for_direct_only_and_more_than_three_manual_hubs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: date(2026, 9, 20))
+            base = {
+                "date": "2026-09-20",
+                "origins": ["甲城站"],
+                "destinations": ["乙城站"],
+            }
+            with self.assertRaisesRegex(WebInputError, "仅直达"):
+                service.sync({**base, "max_transfers": 0, "vias": ["中转站"]})
+            with self.assertRaisesRegex(WebInputError, "最多选择 3 个"):
+                service.sync({
+                    **base,
+                    "max_transfers": 1,
+                    "vias": ["枢纽一", "枢纽二", "枢纽三", "枢纽四"],
+                })
+
+    def test_sync_reports_no_matching_trains_when_endpoint_is_absent_from_stops(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+        fake_provider = Mock()
+        fake_provider.load.return_value = services
+        fake_provider.metadata = SimpleNamespace(
+            fetched_at=None,
+            response_count=2,
+            cached_count=0,
+            stale=False,
+        )
+        fake_provider.resolved_origins = ("苏州新区",)
+        fake_provider.resolved_destinations = ("乙城站",)
+        fake_provider.resolved_vias = ()
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(
+                directory, today=lambda: date(2026, 9, 20)
+            )
+            service._client.http.prune_before = Mock(return_value=0)
+            with (
+                patch(
+                    "ticket_plan.webapp.Rail12306Provider",
+                    return_value=fake_provider,
+                ),
+                self.assertRaisesRegex(
+                    WebInputError,
+                    "没有找到符合所选车站条件的车次",
+                ),
+            ):
+                service.sync(
+                    {
+                        "date": "2026-09-20",
+                        "origins": ["苏州新区"],
+                        "destinations": ["乙城站"],
+                        "vias": [],
+                    }
+                )
+
+            self.assertFalse(list(Path(directory).glob("live-*.json")))
+
+    def test_expired_live_snapshots_are_removed_without_touching_other_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expired = root / "live-20260919-aaaaaaaaaa.json"
+            current = root / "live-20260920-bbbbbbbbbb.json"
+            unrelated = root / "community-gtfs-20260919-cccccccccc.json"
+            for path in (expired, current, unrelated):
+                path.write_text("{}", encoding="utf-8")
+            service = LiveDataService(root, today=lambda: date(2026, 9, 20))
+
+            removed = service._prune_live_snapshots_before(date(2026, 9, 20))
+
+            self.assertEqual(1, removed)
+            self.assertFalse(expired.exists())
+            self.assertTrue(current.exists())
+            self.assertTrue(unrelated.exists())
+
+    def test_sync_rejects_dates_outside_fifteen_day_window(self) -> None:
+        payload = {
+            "origins": ["甲城站"],
+            "destinations": ["乙城站"],
+            "vias": [],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(
+                directory, today=lambda: date(2026, 9, 20)
+            )
+            for invalid_date in ("2026-09-19", "2026-10-05"):
+                with self.subTest(date=invalid_date), self.assertRaisesRegex(
+                    WebInputError, "2026-09-20 至 2026-10-04"
+                ):
+                    service.sync({**payload, "date": invalid_date})
+
+
+class CommunityDataValidationTests(unittest.TestCase):
+    def test_refresh_persists_single_latest_static_dataset(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+        archive = SimpleNamespace(
+            sha256="a" * 64,
+            path=Path("cached.zip"),
+            from_cache=False,
+        )
+        document = timetable_document(
+            services,
+            metadata={
+                "source": "community static GTFS",
+                "service_count": len(services),
+                "license_notice": "许可未声明",
+                "from_cache": False,
+            },
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            legacy = Path(directory) / "community-gtfs-20260920-bbbbbbbbbb.json"
+            legacy.write_text("{}", encoding="utf-8")
+            service = CommunityDataService(
+                directory, today=lambda: date(2026, 9, 20)
+            )
+            with (
+                patch("ticket_plan.webapp.download_latest", return_value=archive),
+                patch("ticket_plan.webapp.timetable_from_archive", return_value=document),
+            ):
+                result = service.refresh_latest()
+            snapshot = DatasetRepository(directory).load(result["dataset"])
+
+        self.assertEqual(len(services), len(snapshot.services))
+        self.assertEqual("community static GTFS", snapshot.metadata["source"])
+        self.assertEqual("community-gtfs-latest.json", result["dataset"])
+        self.assertEqual(1, result["removed_legacy_files"])
+        self.assertFalse(legacy.exists())
+
+    def test_unchanged_source_is_reused_by_later_refresh(self) -> None:
+        archive = SimpleNamespace(
+            sha256="a" * 64,
+            path=Path("cached.zip"),
+            from_cache=False,
+        )
+        document = {"metadata": {"service_count": 2}, "services": []}
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch("ticket_plan.webapp.download_latest", return_value=archive),
+                patch(
+                    "ticket_plan.webapp.timetable_from_archive",
+                    return_value=document,
+                ) as convert,
+            ):
+                first = CommunityDataService(directory).refresh_latest()
+                second = CommunityDataService(directory).refresh_latest()
+
+        self.assertFalse(first["reused"])
+        self.assertTrue(second["reused"])
+        convert.assert_called_once()
+
+    def test_updater_refreshes_immediately(self) -> None:
+        refreshed = threading.Event()
+        service = Mock()
+        service.refresh_latest.side_effect = lambda: (
+            refreshed.set()
+            or {
+                "dataset": "community-gtfs-latest.json",
+                "reused": False,
+                "from_cache": False,
+            }
+        )
+        updater = CommunityDataUpdater(
+            service, interval_seconds=3600, logger=lambda message: None
+        )
+
+        updater.start()
+        self.assertTrue(refreshed.wait(timeout=1))
+        updater.stop()
+
+        service.refresh_latest.assert_called_once_with()
+
+    def test_updater_defaults_to_twelve_hours(self) -> None:
+        updater = CommunityDataUpdater(Mock(), logger=lambda message: None)
+        self.assertEqual(12 * 60 * 60, updater.interval_seconds)
+
+
+class WebCliTests(unittest.TestCase):
+    def test_cli_listens_on_all_interfaces_by_default(self) -> None:
+        args = build_parser().parse_args([])
+        self.assertEqual("0.0.0.0", args.host)
+
+
+class HttpServerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = create_server(DATA_DIR, port=0)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        host, port = cls.server.server_address[:2]
+        cls.base_url = f"http://{host}:{port}"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=2)
+
+    def test_serves_ui_with_security_headers(self) -> None:
+        with urlopen(f"{self.base_url}/", timeout=2) as response:
+            body = response.read().decode("utf-8")
+            self.assertIn("铁路行程规划", body)
+            self.assertIn('<meta name="color-scheme" content="light dark">', body)
+            self.assertNotIn("本地铁路行程规划", body)
+            self.assertNotIn("数据与计算均保留在本机", body)
+            self.assertIn("static-plan-button", body)
+            self.assertIn("自动规划", body)
+            self.assertIn("用静态数据生成", body)
+            self.assertIn("result-sort-field", body)
+            self.assertIn("搜索城市、车站或拼音", body)
+            self.assertIn("搜索直达与换乘方案，更便捷出行", body)
+            self.assertIn("<em>一眼可懂</em><br>的旅程", body)
+            self.assertIn("开发者: _serendipity", body)
+            self.assertIn("有问题可以联系邮箱", body)
+            self.assertIn('id="loading-elapsed"', body)
+            self.assertIn("搜索时间可能较长，请耐心等待", body)
+            self.assertIn('href="mailto:serendipity_lin@sjtu.edu.cn"', body)
+            self.assertIn('id="via-fieldset" hidden disabled', body)
+            self.assertIn('id="via-search"', body)
+            self.assertIn('id="add-origin-group"', body)
+            self.assertIn('id="add-destination-group"', body)
+            self.assertIn("＋途径", body)
+            self.assertNotIn('id="live-via"', body)
+            self.assertIn('<option value="0" selected>', body)
+            self.assertIn('id="dataset-note"', body)
+            self.assertIn('id="refresh-static-button"', body)
+            self.assertIn('id="refresh-static-button" type="button" hidden', body)
+            self.assertLess(body.index('id="static-plan-button"'), body.index('class="dataset-summary"'))
+            self.assertLess(body.index('class="dataset-summary"'), body.index('id="plan-status"'))
+            self.assertNotIn('id="dataset"', body)
+            self.assertIn('id="travel-date"', body)
+            self.assertIn('type="date"', body)
+            self.assertIn('class="advanced-title"', body)
+            self.assertNotIn('<details class="advanced">', body)
+            self.assertNotIn('id="source-state"', body)
+            self.assertNotIn('id="community-button"', body)
+            self.assertNotIn('id="sync-button"', body)
+            self.assertNotIn('class="live-source"', body)
+            self.assertNotIn("0–3次换乘", body)
+            self.assertLess(body.index('id="origin-search"'), body.index('id="results-title"'))
+            self.assertNotIn("live-origin", body)
+            self.assertNotIn("origin-groups", body)
+            self.assertEqual("DENY", response.headers["X-Frame-Options"])
+            self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])
+
+        with urlopen(f"{self.base_url}/styles.css", timeout=2) as response:
+            styles = response.read().decode("utf-8")
+            self.assertIn(".field { display: block; margin-top: 24px; }", styles)
+            self.assertIn("@media (prefers-color-scheme: dark)", styles)
+            self.assertIn("color-scheme: dark;", styles)
+            self.assertIn(".journey-card { background: #1b2a40; }", styles)
+            self.assertIn("repeat(2, minmax(0, 1fr))", styles)
+            self.assertIn(".origin-node .track-dot", styles)
+            self.assertIn(".destination-node .track-dot", styles)
+            self.assertIn(".track-line-label", styles)
+            self.assertIn("align-self: stretch", styles)
+            self.assertIn(".station-overflow", styles)
+            self.assertIn(".group-add-button", styles)
+            self.assertIn(".route-link::before", styles)
+            self.assertIn(".android-app .query-panel > .route-selectors { margin-top: 26px; }", styles)
+            self.assertIn("content-visibility: auto", styles)
+            self.assertIn(".endpoint-node-station", styles)
+            self.assertIn(".secondary-button", styles)
+            self.assertIn(".static-refresh-button", styles)
+            self.assertIn(".plan-status", styles)
+            self.assertNotIn(".live-source {", styles)
+            self.assertNotIn(".endpoint-options", styles)
+            self.assertNotIn(".option-pill", styles)
+            self.assertNotIn(".train-badge", styles)
+            self.assertNotIn(".time-block small", styles)
+            self.assertNotIn(".transfer-wait { grid-column", styles)
+
+        with urlopen(f"{self.base_url}/app.js", timeout=2) as response:
+            script = response.read().decode("utf-8")
+            self.assertIn("appendEndpointNode(body, option", script)
+            self.assertIn('kind: "origin"', script)
+            self.assertIn('kind: "destination"', script)
+            self.assertIn('"track-line-label", leg.train_no', script)
+            self.assertNotIn('"time-arrow-label"', script)
+            self.assertIn("appendTransferWait(copy, transferLegs[legIndex + 1])", script)
+            self.assertIn("const MAX_VISIBLE_STATIONS = 160", script)
+            self.assertIn("document.createDocumentFragment()", script)
+            self.assertIn("requestAnimationFrame", script)
+            self.assertIn('renderStationOptions("via")', script)
+            self.assertIn('state.via.size >= 3', script)
+            self.assertIn('$("#via-fieldset").hidden = !enabled', script)
+            self.assertIn("const TRAVEL_DATE_WINDOW_DAYS = 15", script)
+            self.assertIn("maximum: localDateOffset(TRAVEL_DATE_WINDOW_DAYS - 1)", script)
+            self.assertIn("return travelDateRange().minimum", script)
+            self.assertIn("selectedTravelDate()", script)
+            self.assertIn("规划完成，共找到 ${result.count} 条方案。", script)
+            self.assertIn('state.metadata.source === "12306 experimental web adapter"', script)
+            self.assertNotIn("      fresh: true,", script)
+            self.assertIn("await loadLiveCatalog()", script)
+            self.assertIn("/api/community/refresh", script)
+            self.assertIn("refreshStaticNow", script)
+            self.assertIn("!IS_ANDROID_APP || isLive", script)
+            self.assertIn("loadServerStaticData", script)
+            self.assertIn("planWithStaticData", script)
+            self.assertIn("origin_groups: selection.originGroups", script)
+            self.assertIn("function addRouteGroup(kind)", script)
+            self.assertIn("function removeRouteGroup(kind, index)", script)
+            self.assertIn("const isOnlyGroup = groups.length === 1", script)
+            self.assertIn("index === groups.length - 1", script)
+            self.assertIn("groups.splice(groups.length - 1, 0, new Set())", script)
+            self.assertNotIn('$("#add-destination-group").addEventListener', script)
+            self.assertIn("function appendWaypointNodes(container, nodes)", script)
+            self.assertIn("function stopPlanningTimer()", script)
+            self.assertIn("已搜索 ${seconds} 秒", script)
+            self.assertIn("journey.waypoint_groups", script)
+            self.assertIn("latestStaticDataset", script)
+            self.assertNotIn("syncLiveData", script)
+            self.assertNotIn("importCommunityData", script)
+            self.assertIn("normalizedEndpointOptions(", script)
+            self.assertIn("left.time.localeCompare(right.time)", script)
+            self.assertIn('typeof option.time === "string"', script)
+            self.assertNotIn("endpointOptionGroup", script)
+            self.assertNotIn('"train-badge"', script)
+            self.assertIn('block.append(element("strong", "", clock(value)))', script)
+            self.assertIn('nodeTime.append(element("strong", "", clock(option.time)))', script)
+            self.assertNotIn('"option-pill"', script)
+            self.assertIn("state.originGroups = originGroups.map", script)
+            self.assertIn("state.destinationGroups = destinationGroups.map", script)
+            self.assertNotIn("result.origins.filter", script)
+
+    def test_disconnected_client_does_not_raise_broken_pipe(self) -> None:
+        class DisconnectedWriter:
+            def write(self, content: bytes) -> None:
+                raise BrokenPipeError("browser refreshed")
+
+        handler_type = _handler_class(Mock(), verbose=True)
+        handler = object.__new__(handler_type)
+        handler.wfile = DisconnectedWriter()
+        handler.close_connection = False
+        handler.send_response = Mock()
+        handler._security_headers = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+
+        handler._json(HTTPStatus.OK, {"cities": []})
+
+        self.assertTrue(handler.close_connection)
+
+    def test_plan_api_end_to_end(self) -> None:
+        body = json.dumps(
+            {
+                "dataset": "sample_timetable.json",
+                "date": "2026-09-20",
+                "origins": ["甲城东站"],
+                "destinations": ["乙城东站"],
+                "max_transfers": 1,
+                "train_types": ["G", "D"],
+            }
+        ).encode("utf-8")
+        request = Request(
+            f"{self.base_url}/api/plan",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Ticket-Plan": "local-ui",
+            },
+            method="POST",
+        )
+        with urlopen(request, timeout=2) as response:
+            result = json.loads(response.read())
+        self.assertGreater(result["count"], 0)
+
+    def test_post_requires_local_ui_header(self) -> None:
+        request = Request(
+            f"{self.base_url}/api/plan",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(HTTPError) as context:
+            urlopen(request, timeout=2)
+        self.assertEqual(400, context.exception.code)
+
+    def test_community_update_api_is_not_exposed_to_users(self) -> None:
+        for path in ("import", "refresh"):
+            with self.subTest(path=path):
+                request = Request(
+                    f"{self.base_url}/api/community/{path}",
+                    data=b"{}",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Ticket-Plan": "local-ui",
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as context:
+                    urlopen(request, timeout=2)
+                self.assertEqual(404, context.exception.code)
+
+    def test_android_server_exposes_manual_static_refresh(self) -> None:
+        callback = Mock(
+            return_value={
+                "dataset": "community-gtfs-latest.json",
+                "reused": True,
+                "from_cache": False,
+            }
+        )
+        server = create_server(DATA_DIR, port=0, static_refresh=callback)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        host, port = server.server_address[:2]
+        try:
+            request = Request(
+                f"http://{host}:{port}/api/community/refresh",
+                data=b"{}",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Ticket-Plan": "local-ui",
+                },
+                method="POST",
+            )
+            with urlopen(request, timeout=2) as response:
+                result = json.loads(response.read())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        callback.assert_called_once_with()
+        self.assertTrue(result["reused"])
+
+    def test_unknown_dataset_is_bad_request(self) -> None:
+        with self.assertRaises(HTTPError) as context:
+            urlopen(f"{self.base_url}/api/stations?dataset=missing.json", timeout=2)
+        self.assertEqual(400, context.exception.code)
+
+
+if __name__ == "__main__":
+    unittest.main()
