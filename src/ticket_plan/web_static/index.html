@@ -77,7 +77,7 @@
                 </div>
                 <div class="two-up">
                   <label class="field" for="min-transfer"><span>最短换乘（分钟）</span><input id="min-transfer" type="number" min="0" max="600" step="5" value="15"></label>
-                  <label class="field" for="max-transfer"><span>最长换乘（分钟）</span><input id="max-transfer" type="number" min="0" max="600" step="5" value="90"></label>
+                  <label class="field" for="max-transfer"><span>最长换乘（分钟）</span><input id="max-transfer" type="number" min="0" max="600" step="5" value="60"></label>
                 </div>
                 <fieldset class="advanced-via station-fieldset" id="via-fieldset" hidden disabled>
                   <legend>候选换乘车站 <span class="selection-count-inline" id="via-count">已选 0/3</span></legend>
@@ -90,6 +90,10 @@
             </section>
 
             <button class="primary-button" id="submit-button" type="submit"><span>自动规划</span><span aria-hidden="true">→</span></button>
+            <label class="background-search-option" id="background-search-option" hidden>
+              <input id="background-search" type="checkbox">
+              <span>允许后台静默搜索，搜索成功将通知</span>
+            </label>
             <button class="secondary-button" id="static-plan-button" type="button">用静态数据生成</button>
             <p class="dataset-summary">
               <span class="dataset-source"><span id="live-title">本地静态时刻表</span><button class="static-refresh-button" id="refresh-static-button" type="button" hidden>立即更新</button></span>
@@ -132,7 +136,7 @@
               </div>
               <div class="results-tools">
                 <div class="result-sort">
-                  <label><span>排序字段</span><select id="result-sort-field"><option value="departure">出发时间</option><option value="duration">行程时间</option></select></label>
+                  <label><span>排序字段</span><select id="result-sort-field"><option value="departure">出发时间</option><option value="duration">行程时间</option><option value="transfers">换乘次数</option></select></label>
                   <label><span>顺序</span><select id="result-sort-direction"><option value="asc">升序</option><option value="desc">降序</option></select></label>
                 </div>
                 <span class="result-count" id="result-count">尚未规划</span>
@@ -144,13 +148,15 @@
             <div class="empty-state" id="empty-state">
               <div class="rail-illustration" aria-hidden="true"><span class="rail-line"></span><i></i><i></i><i></i></div>
               <h3>路线会在这里展开</h3>
-              <p>选择两端车站并开始规划；结果可按出发时间或行程耗时升降序排列。</p>
+              <p>选择两端车站并开始规划；结果可按出发时间、行程耗时或换乘次数升降序排列。</p>
             </div>
             <div class="loading-state" id="loading-state" hidden>
               <div class="loader" aria-hidden="true"><span></span><span></span><span></span></div>
               <strong>正在梳理路线</strong>
-              <p class="loading-elapsed" id="loading-elapsed">已搜索 0 秒</p>
-              <p class="loading-hint">搜索时间可能较长，请耐心等待</p>
+              <p class="loading-elapsed" id="loading-elapsed">已搜索 0分0秒</p>
+              <p class="loading-stagnant" id="loading-stagnant" hidden>已0分0秒没有更新最优方案</p>
+              <p class="loading-hint" id="loading-estimate">首次查询预计搜索时间正在估算…</p>
+              <button class="stop-search-button" id="stop-search-button" type="button" hidden>停止搜索并保留当前结果</button>
             </div>
             <div class="results-list" id="results"></div>
           </section>

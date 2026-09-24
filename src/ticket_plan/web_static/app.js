@@ -3,6 +3,7 @@
 const $ = (selector) => document.querySelector(selector);
 const MAX_VISIBLE_STATIONS = 160;
 const TRAVEL_DATE_WINDOW_DAYS = 15;
+const BEST_STAGNATION_NOTICE_SECONDS = 90;
 const IS_ANDROID_APP = navigator.userAgent.includes("TicketPlan-HyperOS/");
 const firstOriginGroup = new Set();
 const firstDestinationGroup = new Set();
@@ -28,7 +29,11 @@ const state = {
   latestStaticDataset: "",
   travelDate: "",
   planningStartedAt: 0,
+  lastBestUpdateAt: 0,
   planningTimer: null,
+  backgroundSearchActive: false,
+  activeLiveJob: "",
+  liveJobVersion: -1,
 };
 
 async function request(url, options = {}) {
@@ -74,6 +79,15 @@ async function initialize() {
 function configureAndroidLayout() {
   if (!IS_ANDROID_APP) return;
   document.body.classList.add("android-app");
+  if (window.TicketPlanAndroid) {
+    const option = $("#background-search-option");
+    option.hidden = false;
+    const checkbox = $("#background-search");
+    checkbox.checked = window.localStorage.getItem("background-search") !== "false";
+    checkbox.addEventListener("change", () => {
+      window.localStorage.setItem("background-search", String(checkbox.checked));
+    });
+  }
   const selectors = $(".route-selectors");
   const queryPanel = $(".query-panel");
   const firstField = $(".travel-date-field");
@@ -402,25 +416,40 @@ function setPlanStatus(message, kind = "") {
   status.className = `plan-status${kind ? ` ${kind}` : ""}`;
 }
 
-async function syncFreshLiveData(selection, date) {
+function liveRequestPayload(selection, date) {
+  return {
+    date,
+    origins: selection.origins,
+    destinations: selection.destinations,
+    origin_groups: selection.originGroups,
+    destination_groups: selection.destinationGroups,
+    vias: Number($("#max-transfers").value) > 0 ? [...state.via] : [],
+    max_transfers: Number($("#max-transfers").value),
+    train_types: [...document.querySelectorAll("#train-types input:checked")].map((item) => item.value),
+    departure_start: $("#departure-start").value,
+    departure_end: $("#departure-end").value,
+    arrival_start: $("#arrival-start").value,
+    arrival_end: $("#arrival-end").value,
+    min_transfer: Number($("#min-transfer").value),
+    max_transfer: Number($("#max-transfer").value),
+    limit: 50,
+  };
+}
+
+async function estimateLiveSearch(payload) {
+  return request("/api/live/estimate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
+    body: JSON.stringify(payload),
+  });
+}
+
+async function syncFreshLiveData(selection, date, payload) {
   setPlanStatus(`正在获取 ${formatDate(date)} 的 12306 实际车次，请保持页面打开…`);
   const result = await request("/api/live/sync", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
-    body: JSON.stringify({
-      date,
-      origins: selection.origins,
-      destinations: selection.destinations,
-      origin_groups: selection.originGroups,
-      destination_groups: selection.destinationGroups,
-      vias: Number($("#max-transfers").value) > 0 ? [...state.via] : [],
-      max_transfers: Number($("#max-transfers").value),
-      train_types: [...document.querySelectorAll("#train-types input:checked")].map((item) => item.value),
-      departure_start: $("#departure-start").value,
-      departure_end: $("#departure-end").value,
-      min_transfer: Number($("#min-transfer").value),
-      max_transfer: Number($("#max-transfer").value),
-    }),
+    body: JSON.stringify(payload),
   });
   await refreshDatasetList(result.dataset, false);
   restoreEndpointGroups(selection.originGroups, selection.destinationGroups);
@@ -850,7 +879,7 @@ function resetForm() {
   $("#arrival-start").value = "";
   $("#arrival-end").value = "";
   $("#min-transfer").value = "15";
-  $("#max-transfer").value = "90";
+  $("#max-transfer").value = "60";
   $("#travel-date").value = defaultTravelDate();
   document.querySelectorAll("#train-types input").forEach((item) => { item.checked = true; });
   renderRouteGroupStructure();
@@ -867,23 +896,94 @@ function clearResults() {
   $("#empty-state h3").textContent = "路线会在这里展开";
   $("#empty-state p").textContent = "选择两端车站并开始规划；结果可按出发时间或行程耗时升降序排列。";
   $("#loading-state").hidden = true;
+  $("#loading-state").classList.remove("progressive");
+  $("#loading-stagnant").hidden = true;
+  state.lastBestUpdateAt = 0;
+  $("#stop-search-button").hidden = true;
   $("#result-count").textContent = "尚未规划";
 }
 
-function startPlanningDisplay(label) {
+function startPlanningDisplay(label, estimateText = "首次查询预计搜索时间正在估算…", stoppable = false) {
   stopPlanningTimer();
   state.planningStartedAt = Date.now();
+  state.lastBestUpdateAt = stoppable ? state.planningStartedAt : 0;
   const updateElapsed = () => {
-    const seconds = Math.floor((Date.now() - state.planningStartedAt) / 1000);
-    $("#loading-elapsed").textContent = `已搜索 ${seconds} 秒`;
+    const now = Date.now();
+    const seconds = Math.floor((now - state.planningStartedAt) / 1000);
+    const minutes = Math.floor(seconds / 60);
+    $("#loading-elapsed").textContent = `已搜索 ${minutes}分${seconds % 60}秒`;
+    const stagnant = $("#loading-stagnant");
+    if (!stoppable || !state.lastBestUpdateAt) {
+      stagnant.hidden = true;
+      return;
+    }
+    const stagnantSeconds = Math.floor((now - state.lastBestUpdateAt) / 1000);
+    stagnant.hidden = stagnantSeconds < BEST_STAGNATION_NOTICE_SECONDS;
+    if (!stagnant.hidden) {
+      stagnant.textContent = `已${Math.floor(stagnantSeconds / 60)}分${stagnantSeconds % 60}秒没有更新最优方案`;
+    }
   };
   updateElapsed();
   state.planningTimer = window.setInterval(updateElapsed, 250);
   $("#empty-state").hidden = true;
   $("#results").replaceChildren();
   $("#loading-state").hidden = false;
+  $("#loading-state").classList.toggle("progressive", stoppable);
+  const stopButton = $("#stop-search-button");
+  stopButton.hidden = !stoppable;
+  stopButton.disabled = !stoppable;
+  stopButton.textContent = "停止搜索并保留当前结果";
+  $("#loading-estimate").textContent = estimateText;
   $("#result-count").textContent = label;
   showNotice("");
+}
+
+function markBestJourneysUpdated() {
+  state.lastBestUpdateAt = Date.now();
+  $("#loading-stagnant").hidden = true;
+}
+
+function beginBackgroundSearch(estimatedSeconds = 0) {
+  const enabled = IS_ANDROID_APP
+    && $("#background-search")?.checked
+    && window.TicketPlanAndroid;
+  if (!enabled) return;
+  try {
+    window.TicketPlanAndroid.beginBackgroundSearch(Number(estimatedSeconds) || 0);
+    state.backgroundSearchActive = true;
+  } catch (error) {
+    console.warn("无法启动 Android 后台规划服务", error);
+  }
+}
+
+function completeBackgroundSearch(count) {
+  if (!state.backgroundSearchActive || !window.TicketPlanAndroid) return;
+  try {
+    window.TicketPlanAndroid.completeBackgroundSearch(Number(count) || 0);
+  } catch (error) {
+    console.warn("无法发送 Android 规划完成通知", error);
+  }
+  state.backgroundSearchActive = false;
+}
+
+function failBackgroundSearch(error) {
+  if (!state.backgroundSearchActive || !window.TicketPlanAndroid) return;
+  try {
+    window.TicketPlanAndroid.failBackgroundSearch(String(error?.message || error || "未知错误"));
+  } catch (notificationError) {
+    console.warn("无法发送 Android 规划失败通知", notificationError);
+  }
+  state.backgroundSearchActive = false;
+}
+
+function cancelBackgroundSearch() {
+  if (!state.backgroundSearchActive || !window.TicketPlanAndroid) return;
+  try {
+    window.TicketPlanAndroid.cancelBackgroundSearch();
+  } catch (error) {
+    console.warn("无法取消 Android 后台规划通知", error);
+  }
+  state.backgroundSearchActive = false;
 }
 
 function stopPlanningTimer() {
@@ -926,7 +1026,7 @@ async function planActiveDataset() {
     arrival_end: $("#arrival-end").value,
     min_transfer: Number($("#min-transfer").value),
     max_transfer: Number($("#max-transfer").value),
-    limit: 30,
+    limit: 50,
   };
   const result = await request("/api/plan", {
     method: "POST",
@@ -944,22 +1044,87 @@ async function submitPlan(event) {
   try {
     const selection = validateEndpoints({ live: true });
     const travelDate = selectedTravelDate();
-    await syncFreshLiveData(selection, travelDate);
-    $("#result-count").textContent = "计算中";
-    const result = await planActiveDataset();
-    setPlanStatus(`规划完成，共找到 ${result.count} 条方案。`, "success");
+    const livePayload = liveRequestPayload(selection, travelDate);
+    beginBackgroundSearch();
+    const estimate = await estimateLiveSearch(livePayload);
+    $("#loading-estimate").textContent = `首次查询预计搜索时间约 ${estimate.estimated_minutes} 分钟`;
+    if (state.backgroundSearchActive) {
+      beginBackgroundSearch(estimate.estimated_seconds);
+    }
+    const started = await request("/api/live/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
+      body: JSON.stringify(livePayload),
+    });
+    state.activeLiveJob = started.job_id;
+    state.liveJobVersion = -1;
+    startPlanningDisplay("正在规划", `首次查询预计搜索时间约 ${estimate.estimated_minutes} 分钟`, true);
+    $("#stop-search-button").disabled = false;
+    let job = started;
+    while (job.state === "running") {
+      job = await request(`/api/live/jobs/${encodeURIComponent(state.activeLiveJob)}`);
+      setPlanStatus(`正在规划，已获取 ${job.service_count} 个实际车次…`);
+      if (job.version !== state.liveJobVersion) {
+        state.liveJobVersion = job.version;
+        if (job.version > 0) markBestJourneysUpdated();
+        renderResults(job.result || { count: 0, journeys: [] });
+        $("#empty-state").hidden = true;
+        $("#result-count").textContent = `${job.result?.count || 0} 条当前最优方案`;
+      }
+      if (job.state === "running") await new Promise((resolve) => window.setTimeout(resolve, 800));
+    }
+    const result = job.result || { count: 0, journeys: [] };
+    renderResults(result);
+    if (job.state === "failed") throw new Error(job.error || "实时规划失败");
+    if (job.state === "stopped") {
+      setPlanStatus(`已停止搜索，保留当前最优 ${result.count || 0} 条方案。`, "success");
+      cancelBackgroundSearch();
+    } else {
+      if (job.dataset) {
+        await refreshDatasetList(job.dataset, false);
+        restoreEndpointGroups(selection.originGroups, selection.destinationGroups);
+        renderResults(result);
+      }
+      setPlanStatus(`规划完成，共找到 ${result.count || 0} 条方案。`, "success");
+      completeBackgroundSearch(result.count || 0);
+    }
   } catch (error) {
+    failBackgroundSearch(error);
     planningFailed(error);
   } finally {
+    state.activeLiveJob = "";
     stopPlanningTimer();
     $("#loading-state").hidden = true;
+    $("#loading-state").classList.remove("progressive");
+    $("#loading-stagnant").hidden = true;
+    state.lastBestUpdateAt = 0;
+    $("#stop-search-button").hidden = true;
     setPlanningBusy(false);
+  }
+}
+
+async function stopLiveSearch() {
+  if (!state.activeLiveJob) return;
+  const button = $("#stop-search-button");
+  button.disabled = true;
+  button.textContent = "正在停止…";
+  try {
+    await request(`/api/live/jobs/${encodeURIComponent(state.activeLiveJob)}/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
+      body: "{}",
+    });
+    setPlanStatus("正在停止后续请求，并保留当前最优方案…");
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = "停止搜索并保留当前结果";
+    showNotice(error.message, true);
   }
 }
 
 async function planWithStaticData() {
   setPlanningBusy(true);
-  startPlanningDisplay("读取静态数据");
+  startPlanningDisplay("读取静态数据", "静态数据规划预计少于 1 分钟");
   try {
     const selection = validateEndpoints();
     const travelDate = selectedTravelDate();
@@ -997,6 +1162,11 @@ function renderSortedJourneys() {
   const field = $("#result-sort-field").value;
   const direction = $("#result-sort-direction").value === "desc" ? -1 : 1;
   const journeys = [...state.journeys].sort((left, right) => {
+    if (field === "transfers") {
+      return direction * (left.transfers - right.transfers)
+        || left.departure.localeCompare(right.departure)
+        || left.arrival.localeCompare(right.arrival);
+    }
     const primary = field === "duration"
       ? left.duration_minutes - right.duration_minutes
       : left.departure.localeCompare(right.departure);
@@ -1064,30 +1234,21 @@ function createJourneyCard(journey, index) {
     kind: "origin",
     label: `${originGroupLabel} · ${originOptions.length > 1 ? "可选出发车站" : "出发车站"}`,
     showLine: true,
-    leg: optionIndex === representativeOrigin ? firstLeg : null,
-    nextLeg: optionIndex === representativeOrigin ? transferLegs.at(0) : null,
+    lineLabel: optionIndex === representativeOrigin ? firstLeg?.train_no : "",
   }));
-  appendWaypointNodes(body, waypointNodesByLeg.get(0) || []);
 
-  transferLegs.forEach((leg, legIndex) => {
-    const row = element("div", "leg");
-    const times = element("div", "leg-time");
-    times.append(element("strong", "", clock(leg.departure)));
-    if (legIndex < transferLegs.length - 1) {
-      times.append(document.createElement("br"), document.createTextNode(clock(leg.arrival)));
-    }
-    const track = element("div", "leg-track");
-    const trackLine = element("span", "track-line");
-    trackLine.append(element("span", "track-line-label", leg.train_no));
-    track.append(element("span", "track-dot"), trackLine);
-    const copy = element("div", "leg-copy");
-    copy.append(element("strong", "", leg.origin));
-    copy.append(element("div", "leg-destination", `到达 ${leg.destination} · 运行 ${duration(leg.duration_minutes)}`));
-    appendTransferWait(copy, transferLegs[legIndex + 1]);
-    row.append(times, track, copy);
-    body.append(row);
-    appendWaypointNodes(body, waypointNodesByLeg.get(legIndex + 1) || []);
+  transferLegs.forEach((leg, transferIndex) => {
+    const previousLeg = journey.legs[transferIndex];
+    const previousWaypoints = waypointNodesByLeg.get(transferIndex) || [];
+    const mergedWaypoints = previousWaypoints.filter((option) => (
+      option.at_leg_destination && option.station === leg.origin
+    ));
+    appendWaypointNodes(body, previousWaypoints.filter((option) => (
+      !mergedWaypoints.includes(option)
+    )));
+    appendTransferNode(body, previousLeg, leg, transferIndex, mergedWaypoints);
   });
+  appendWaypointNodes(body, waypointNodesByLeg.get(journey.legs.length - 1) || []);
 
   destinationOptions.forEach((option, optionIndex) => appendEndpointNode(body, option, {
     kind: "destination",
@@ -1107,6 +1268,25 @@ function appendWaypointNodes(container, nodes) {
   }));
 }
 
+function appendTransferNode(container, previousLeg, nextLeg, transferIndex, waypoints) {
+  const waypointLabels = [...new Set(waypoints.map((option) => (
+    `${option.groupLabel} · ${option.optionCount > 1 ? "可选途径车站" : "途径车站"}`
+  )))];
+  appendEndpointNode(container, {
+    station: nextLeg.origin,
+    time: previousLeg.arrival,
+  }, {
+    kind: "transfer",
+    label: `T${transferIndex + 1} · 换乘车站`,
+    extraLabels: waypointLabels.map((text) => ({ text, kind: "waypoint" })),
+    showLine: true,
+    lineLabel: nextLeg.train_no,
+    departureTime: nextLeg.departure,
+    waitLeg: nextLeg,
+    isWaypoint: waypointLabels.length > 0,
+  });
+}
+
 function normalizedEndpointOptions(options, fallback) {
   const valid = Array.isArray(options)
     ? options.filter((option) => option && option.station && typeof option.time === "string")
@@ -1118,33 +1298,55 @@ function normalizedEndpointOptions(options, fallback) {
 function appendEndpointNode(
   container,
   option,
-  { kind, label, showLine, leg = null, nextLeg = null, lineLabel = "" },
+  {
+    kind,
+    label,
+    showLine,
+    lineLabel = "",
+    extraLabels = [],
+    departureTime = "",
+    waitLeg = null,
+    isWaypoint = false,
+  },
 ) {
-  const row = element("div", `leg endpoint-node ${kind}-node`);
+  const row = element(
+    "div",
+    `leg endpoint-node ${kind}-node${isWaypoint ? " waypoint-node" : ""}`,
+  );
   const nodeTime = element("time", "leg-time endpoint-node-time");
   nodeTime.dateTime = option.time;
-  nodeTime.append(element("strong", "", clock(option.time)));
+  if (departureTime) {
+    nodeTime.append(
+      nodeClock("到", option.time),
+      nodeClock("发", departureTime),
+    );
+  } else {
+    nodeTime.append(element("strong", "", clock(option.time)));
+  }
   const track = element("div", "leg-track");
+  if (kind === "transfer") track.append(element("span", "track-incoming"));
   track.append(element("span", "track-dot"));
   if (showLine) {
     const trackLine = element("span", "track-line");
-    const trainLabel = leg?.train_no || lineLabel;
-    if (trainLabel) trackLine.append(element("span", "track-line-label", trainLabel));
+    if (lineLabel) trackLine.append(element("span", "track-line-label", lineLabel));
     track.append(trackLine);
   }
   const copy = element("div", "leg-copy endpoint-node-copy");
   copy.append(element("strong", "endpoint-node-station", option.station));
-  copy.append(element("div", "arrival-label", label));
-  if (leg) {
-    copy.append(element(
-      "div",
-      "leg-destination",
-      `到达 ${leg.destination} · 运行 ${duration(leg.duration_minutes)}`,
-    ));
-    appendTransferWait(copy, nextLeg);
-  }
+  const labels = element("div", "arrival-label node-labels");
+  [{ text: label, kind }, ...extraLabels].forEach((item) => {
+    labels.append(element("span", `node-label ${item.kind}-label`, item.text));
+  });
+  copy.append(labels);
+  appendTransferWait(copy, waitLeg);
   row.append(nodeTime, track, copy);
   container.append(row);
+}
+
+function nodeClock(prefix, value) {
+  const line = element("span", "node-time-line");
+  line.append(element("strong", "", clock(value)), element("small", "", prefix));
+  return line;
 }
 
 function appendTransferWait(container, nextLeg) {
@@ -1152,7 +1354,7 @@ function appendTransferWait(container, nextLeg) {
   container.append(element(
     "div",
     "transfer-wait",
-    `在 ${nextLeg.origin} 等候 ${duration(nextLeg.wait_minutes)}`,
+    `在 ${nextLeg.origin} 等候 ${nextLeg.wait_minutes} 分钟`,
   ));
 }
 
@@ -1227,6 +1429,7 @@ $("#max-transfers").addEventListener("change", updateTransferControls);
 $("#reset-button").addEventListener("click", resetForm);
 $("#static-plan-button").addEventListener("click", planWithStaticData);
 $("#refresh-static-button").addEventListener("click", refreshStaticNow);
+$("#stop-search-button").addEventListener("click", stopLiveSearch);
 $("#result-sort-field").addEventListener("change", renderSortedJourneys);
 $("#result-sort-direction").addEventListener("change", renderSortedJourneys);
 $("#plan-form").addEventListener("submit", submitPlan);

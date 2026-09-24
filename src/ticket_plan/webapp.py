@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import mimetypes
 import os
 import re
@@ -12,8 +13,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time as time_module
+import uuid
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +41,9 @@ from .rail12306 import (
 
 MAX_REQUEST_BODY = 64 * 1024
 LIVE_MAX_PAIRS = 24
+LIVE_MAX_VIA_STATIONS = 5
+ESTIMATED_HTTP_SECONDS = 2.0
+UNSEEN_PRIORITY_STALL_SECONDS = 60
 STATIC_UPDATE_INTERVAL_SECONDS = 12 * 60 * 60
 STATIC_DIR = Path(__file__).with_name("web_static")
 
@@ -233,6 +239,8 @@ class LiveDataService:
         self._transfer_snapshot: DatasetSnapshot | None = None
         self._transfer_planner: JourneyPlanner | None = None
         self._transfer_planning_date: date | None = None
+        self._last_static_service_ranks: dict[str, int] = {}
+        self._last_static_service_numbers: set[str] = set()
         self._client = Rail12306Client(
             CachedHttpClient(
                 self.data_dir / ".cache" / "12306",
@@ -307,7 +315,14 @@ class LiveDataService:
         }
         return payload
 
-    def sync(self, payload: object) -> dict[str, object]:
+    def sync(
+        self,
+        payload: object,
+        *,
+        progress_callback: Callable[[tuple[TrainService, ...]], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        should_prioritize_unseen: Callable[[], bool] | None = None,
+    ) -> dict[str, object]:
         if not isinstance(payload, dict):
             raise WebInputError("实际数据请求必须是 JSON 对象")
         try:
@@ -339,16 +354,26 @@ class LiveDataService:
         if max_transfers == 0 and vias:
             raise WebInputError("仅直达时不能选择换乘车站")
         auto_vias: tuple[str, ...] = ()
+        via_station_ranks: dict[str, int] = {}
+        stop_requested = should_stop or (lambda: False)
+        prioritize_unseen = should_prioritize_unseen or (lambda: False)
         with self._lock:
             expired_cache_files, expired_snapshot_files = self._prune_expired_data(
                 first_date
             )
             if max_transfers:
-                auto_vias = self._suggest_transfer_vias(
+                auto_vias, via_station_ranks = self._analyze_transfer_vias(
                     payload,
                     origins,
                     destinations,
                 )
+            self._last_static_service_numbers = set()
+            self._last_static_service_ranks = {}
+            exact_service_ranks = self._static_service_priority(
+                payload, origins, destinations, max_transfers=max_transfers
+            )
+            if exact_service_ranks:
+                self._last_static_service_ranks = exact_service_ranks
             required_vias = (
                 tuple(
                     dict.fromkeys(
@@ -360,8 +385,12 @@ class LiveDataService:
                 if max_transfers
                 else ()
             )
-            query_vias = tuple(
+            candidate_vias = tuple(
                 dict.fromkeys((*auto_vias, *vias, *required_vias))
+            )
+            query_vias = self._select_best_transfer_vias(
+                candidate_vias,
+                via_station_ranks,
             )
             provider_specs = (
                 [(origins, destinations, (via,)) for via in query_vias]
@@ -373,6 +402,15 @@ class LiveDataService:
             service_map: dict[tuple[date, str], TrainService] = {}
             metadata_items = []
             for provider_origins, provider_destinations, via_query in provider_specs:
+                if stop_requested():
+                    break
+                def publish(service: TrainService) -> None:
+                    if service.service_key in service_map:
+                        return
+                    service_map[service.service_key] = service
+                    if progress_callback is not None:
+                        progress_callback(tuple(service_map.values()))
+
                 provider = Rail12306Provider(
                     self._client,
                     travel_date=travel_date,
@@ -383,6 +421,11 @@ class LiveDataService:
                     include_next_day=True,
                     exact_endpoints=True,
                     exact_vias=bool(via_query),
+                    service_priority=self._last_static_service_ranks,
+                    known_service_numbers=self._last_static_service_numbers,
+                    on_service=publish,
+                    should_stop=stop_requested,
+                    should_prioritize_unseen=prioritize_unseen,
                 )
                 for service in provider.load():
                     service_map.setdefault(service.service_key, service)
@@ -397,6 +440,12 @@ class LiveDataService:
                     ),
                 )
             )
+        if stop_requested():
+            return {
+                "stopped": True,
+                "service_count": len(services),
+                "services": services,
+            }
         if not services:
             raise WebInputError("12306 返回了有效响应，但没有找到匹配车次")
 
@@ -449,6 +498,8 @@ class LiveDataService:
             "auto_via_stations": list(auto_vias),
             "selected_via_stations": list(vias),
             "required_via_stations": list(required_vias),
+            "candidate_via_stations": list(candidate_vias),
+            "queried_via_stations": list(query_vias),
             "station_groups": groups,
             "notice": "查询结果仅供参考，准确信息以铁路车站公告为准。",
         }
@@ -474,26 +525,131 @@ class LiveDataService:
             "metadata": source_metadata,
         }
 
+    def estimate(self, payload: object) -> dict[str, object]:
+        """Estimate first-run live work from the current static timetable."""
+
+        if not isinstance(payload, dict):
+            raise WebInputError("实际数据请求必须是 JSON 对象")
+        try:
+            travel_date = date.fromisoformat(str(payload.get("date", "")))
+        except ValueError as exc:
+            raise WebInputError("请选择有效乘车日期") from exc
+        first_date = self._today()
+        last_date = first_date + timedelta(days=14)
+        if not first_date <= travel_date <= last_date:
+            raise WebInputError(
+                f"乘车日期必须在 {first_date.isoformat()} 至 {last_date.isoformat()} 之间"
+            )
+        origin_groups = _selector_groups(
+            payload, "origin_groups", "origins", "A", max_stations=4
+        )
+        destination_groups = _selector_groups(
+            payload, "destination_groups", "destinations", "B", max_stations=4
+        )
+        _assert_disjoint_route_groups(origin_groups, destination_groups)
+        route_groups = (*origin_groups, *destination_groups)
+        origins = origin_groups[0]
+        destinations = destination_groups[-1]
+        vias = self._selector_list(
+            payload.get("vias", []), "换乘枢纽", required=False
+        )
+        max_transfers = _integer(payload.get("max_transfers"), "换乘次数", 0)
+        if not 0 <= max_transfers <= 3:
+            raise WebInputError("换乘次数必须在 0 至 3 之间")
+        if len(vias) > 3:
+            raise WebInputError("候选换乘车站最多选择 3 个")
+        if max_transfers == 0 and vias:
+            raise WebInputError("仅直达时不能选择换乘车站")
+
+        auto_vias: tuple[str, ...] = ()
+        via_station_ranks: dict[str, int] = {}
+        snapshot: DatasetSnapshot | None = None
+        with self._lock:
+            if max_transfers:
+                auto_vias, via_station_ranks = self._analyze_transfer_vias(
+                    payload,
+                    origins,
+                    destinations,
+                )
+            required_vias = (
+                tuple(
+                    dict.fromkeys(
+                        station
+                        for group in route_groups[1:-1]
+                        for station in group
+                    )
+                )
+                if max_transfers
+                else ()
+            )
+            candidate_vias = tuple(
+                dict.fromkeys((*auto_vias, *vias, *required_vias))
+            )
+            query_vias = self._select_best_transfer_vias(
+                candidate_vias,
+                via_station_ranks,
+            )
+            try:
+                snapshot = self._static_repository.load(
+                    "community-gtfs-latest.json"
+                )
+            except (OSError, ValueError, TimetableDataError):
+                snapshot = None
+
+        pair_requests, stop_requests = self._estimate_live_request_counts(
+            snapshot.services if snapshot is not None else (),
+            origins,
+            destinations,
+            query_vias,
+        )
+        estimated_seconds = max(
+            1,
+            math.ceil(
+                2 + (pair_requests + stop_requests) * ESTIMATED_HTTP_SECONDS
+            ),
+        )
+        return {
+            "estimated_seconds": estimated_seconds,
+            "estimated_minutes": max(1, math.ceil(estimated_seconds / 60)),
+            "pair_request_count": pair_requests,
+            "stop_request_count": stop_requests,
+            "candidate_via_stations": list(candidate_vias),
+            "queried_via_stations": list(query_vias),
+            "static_estimate_available": snapshot is not None,
+        }
+
     def _suggest_transfer_vias(
         self,
         payload: Mapping[str, object],
         origins: tuple[str, ...],
         destinations: tuple[str, ...],
     ) -> tuple[str, ...]:
-        """Choose up to three fast static transfer hubs for separate live queries."""
+        """Choose up to five fast static transfer hubs for separate live queries."""
 
+        automatic, _ = self._analyze_transfer_vias(payload, origins, destinations)
+        return automatic
+
+    def _analyze_transfer_vias(
+        self,
+        payload: Mapping[str, object],
+        origins: tuple[str, ...],
+        destinations: tuple[str, ...],
+    ) -> tuple[tuple[str, ...], dict[str, int]]:
+        """Return automatic hubs and static journey ranks for merged candidates."""
+
+        self._last_static_service_ranks = {}
         pair_count_with_one_via = (
             len(origins) * len(destinations) + len(origins) + len(destinations)
         )
         if pair_count_with_one_via > LIVE_MAX_PAIRS:
-            return ()
+            return (), {}
         try:
             snapshot = self._static_repository.load("community-gtfs-latest.json")
         except (OSError, ValueError, TimetableDataError):
-            return ()
+            return (), {}
         if snapshot is not self._transfer_snapshot:
             if not snapshot.services:
-                return ()
+                return (), {}
             self._transfer_snapshot = snapshot
             self._transfer_planner = JourneyPlanner(snapshot.services)
             self._transfer_planning_date = min(
@@ -502,13 +658,13 @@ class LiveDataService:
         planner = self._transfer_planner
         planning_date = self._transfer_planning_date
         if planner is None or planning_date is None:
-            return ()
+            return (), {}
 
         station_set = set(snapshot.stations)
         available_origins = frozenset(origins) & station_set
         available_destinations = frozenset(destinations) & station_set
         if not available_origins or not available_destinations:
-            return ()
+            return (), {}
         raw_types = payload.get("train_types", [])
         if not isinstance(raw_types, list):
             raise WebInputError("车型筛选格式无效")
@@ -532,26 +688,212 @@ class LiveDataService:
                     minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)
                 ),
                 max_transfer=timedelta(
-                    minutes=_integer(payload.get("max_transfer"), "最长换乘时间", 90)
+                    minutes=_integer(payload.get("max_transfer"), "最长换乘时间", 60)
                 ),
-                limit=30,
+                limit=50,
             )
         except ValueError as exc:
             raise WebInputError(str(exc)) from exc
-        transferred = [
-            journey for journey in planner.plan(query) if journey.transfers == 1
-        ]
-        if not transferred:
-            return ()
+        journeys = sorted(planner.plan(query), key=Journey.rank_key)
+        if not journeys:
+            return (), {}
+        self._last_static_service_ranks = self._service_ranks(journeys)
+        services_by_key = {
+            service.service_key: service for service in snapshot.services
+        }
+        station_ranks: dict[str, int] = {}
         result: list[str] = []
-        for journey in sorted(transferred, key=Journey.rank_key):
-            station = journey.transfer_stations[0]
-            if station in result:
+        for rank, journey in enumerate(journeys):
+            for station in self._journey_candidate_stations(
+                journey,
+                services_by_key,
+            ):
+                station_ranks.setdefault(station, rank)
+            if journey.transfers == 1:
+                station = journey.transfer_stations[0]
+                if station not in result and len(result) < LIVE_MAX_VIA_STATIONS:
+                    result.append(station)
+        return tuple(result), station_ranks
+
+    def _static_service_priority(
+        self,
+        payload: Mapping[str, object],
+        origins: tuple[str, ...],
+        destinations: tuple[str, ...],
+        *,
+        max_transfers: int,
+    ) -> dict[str, int]:
+        """Rank train numbers by locally planned journey quality."""
+
+        try:
+            snapshot = self._static_repository.load("community-gtfs-latest.json")
+        except (OSError, ValueError, TimetableDataError):
+            return {}
+        self._last_static_service_numbers = {
+            number
+            for service in snapshot.services
+            for number in (service.train_no, *service.train_no.split("/"))
+        }
+        station_set = set(snapshot.stations)
+        origin_groups = _selector_groups(
+            payload, "origin_groups", "origins", "A", max_stations=4
+        )
+        destination_groups = _selector_groups(
+            payload, "destination_groups", "destinations", "B", max_stations=4
+        )
+        route_groups = (*origin_groups, *destination_groups)
+        available_route_groups = tuple(
+            (frozenset(group) & station_set) or frozenset(group)
+            for group in route_groups
+        )
+        available_origins = available_route_groups[0]
+        available_destinations = available_route_groups[-1]
+        if not available_origins or not available_destinations:
+            return {}
+        raw_types = payload.get("train_types", [])
+        if not isinstance(raw_types, list):
+            return {}
+        planning_date = min(service.service_date for service in snapshot.services)
+        try:
+            query = Query(
+                travel_date=planning_date,
+                origins=available_origins,
+                destinations=available_destinations,
+                required_station_groups=available_route_groups[1:-1],
+                departure_start=_clock_boundary(payload.get("departure_start"), planning_date),
+                departure_end=_clock_boundary(payload.get("departure_end"), planning_date),
+                max_transfers=max_transfers,
+                allowed_train_types=frozenset(
+                    str(item).strip().upper() for item in raw_types if str(item).strip()
+                ) or None,
+                min_transfer=timedelta(minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)),
+                max_transfer=timedelta(minutes=_integer(payload.get("max_transfer"), "最长换乘时间", 60)),
+                limit=50,
+            )
+        except ValueError:
+            return {}
+        return self._service_ranks(
+            sorted(JourneyPlanner(snapshot.services).plan(query), key=Journey.rank_key)
+        )
+
+    @staticmethod
+    def _service_ranks(journeys: Sequence[Journey]) -> dict[str, int]:
+        ranks: dict[str, int] = {}
+        for journey_rank, journey in enumerate(journeys):
+            for leg in journey.legs:
+                for train_no in (leg.train_no, *leg.train_no.split("/")):
+                    ranks.setdefault(train_no, journey_rank)
+        return ranks
+
+    @staticmethod
+    def _journey_candidate_stations(
+        journey: Journey,
+        services_by_key: Mapping[tuple[date, str], TrainService],
+    ) -> tuple[str, ...]:
+        """List stations inside the actual ridden portions of a static journey."""
+
+        result: list[str] = []
+        for leg in journey.legs:
+            service = services_by_key.get(leg.service_key)
+            if service is None:
                 continue
-            result.append(station)
-            if len(result) == 3:
-                break
-        return tuple(result)
+            start_index = next(
+                (
+                    index
+                    for index, stop in enumerate(service.stops[:-1])
+                    if stop.station == leg.origin and stop.departure == leg.departure
+                ),
+                None,
+            )
+            if start_index is None:
+                continue
+            end_index = next(
+                (
+                    index
+                    for index, stop in enumerate(
+                        service.stops[start_index + 1 :],
+                        start=start_index + 1,
+                    )
+                    if stop.station == leg.destination and stop.arrival == leg.arrival
+                ),
+                None,
+            )
+            if end_index is None:
+                continue
+            result.extend(
+                stop.station for stop in service.stops[start_index + 1 : end_index + 1]
+            )
+        return tuple(dict.fromkeys(result))
+
+    @staticmethod
+    def _select_best_transfer_vias(
+        candidates: Sequence[str],
+        station_ranks: Mapping[str, int],
+    ) -> tuple[str, ...]:
+        """Rank a stable merged candidate set and cap live hub queries at five."""
+
+        unique = tuple(dict.fromkeys(candidates))
+        ranked = sorted(
+            enumerate(unique),
+            key=lambda item: (
+                station_ranks.get(item[1], len(station_ranks) + len(unique)),
+                item[0],
+            ),
+        )
+        return tuple(
+            station for _, station in ranked[:LIVE_MAX_VIA_STATIONS]
+        )
+
+    @staticmethod
+    def _estimate_live_request_counts(
+        services: Sequence[TrainService],
+        origins: Sequence[str],
+        destinations: Sequence[str],
+        vias: Sequence[str],
+    ) -> tuple[int, int]:
+        """Approximate uncached pair and stop-detail HTTP requests."""
+
+        dated_pairs: set[tuple[int, str, str]] = set()
+        stop_requests = 0
+        rounds: tuple[str | None, ...] = tuple(vias) or (None,)
+        for via in rounds:
+            sources = tuple(dict.fromkeys((*origins, *((via,) if via else ()))))
+            targets = tuple(
+                dict.fromkeys((*destinations, *((via,) if via else ())))
+            )
+            pairs = tuple(
+                (source, target)
+                for source in sources
+                for target in targets
+                if source != target
+                and not (via is not None and source == via and target in origins)
+            )
+            for source, target in pairs:
+                dated_pairs.add((0, source, target))
+                if via is not None and source == via:
+                    dated_pairs.add((1, source, target))
+            stop_requests += sum(
+                LiveDataService._service_connects_any_pair(service, pairs)
+                for service in services
+            )
+        return len(dated_pairs), stop_requests
+
+    @staticmethod
+    def _service_connects_any_pair(
+        service: TrainService,
+        pairs: Sequence[tuple[str, str]],
+    ) -> bool:
+        positions: dict[str, list[int]] = {}
+        for index, stop in enumerate(service.stops):
+            positions.setdefault(stop.station, []).append(index)
+        return any(
+            any(
+                source_index < target_index
+                for source_index in positions.get(source, ())
+                for target_index in positions.get(target, ())
+            )
+            for source, target in pairs
+        )
 
     def _prune_expired_data(self, today: date) -> tuple[int, int]:
         if self._last_cleanup_date == today:
@@ -978,6 +1320,35 @@ def _services_for_travel_date(
     return tuple(rebased)
 
 
+@dataclass(slots=True)
+class LivePlanningJob:
+    job_id: str
+    payload: dict[str, object]
+    state: str = "running"
+    version: int = 0
+    service_count: int = 0
+    result: dict[str, object] = field(
+        default_factory=lambda: {"count": 0, "journeys": []}
+    )
+    dataset: str = ""
+    error: str = ""
+    updated_at: float = field(default_factory=time_module.monotonic)
+    stop_event: threading.Event = field(default_factory=threading.Event)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def document(self) -> dict[str, object]:
+        with self.lock:
+            return {
+                "job_id": self.job_id,
+                "state": self.state,
+                "version": self.version,
+                "service_count": self.service_count,
+                "result": self.result,
+                "dataset": self.dataset,
+                "error": self.error,
+            }
+
+
 class PlanningService:
     def __init__(
         self,
@@ -988,6 +1359,8 @@ class PlanningService:
         self.repository = repository
         self.live_data = live_data
         self.static_refresh_callback = static_refresh
+        self._jobs: dict[str, LivePlanningJob] = {}
+        self._jobs_lock = threading.Lock()
 
     def datasets(self) -> dict[str, object]:
         return {"datasets": self.repository.summaries()}
@@ -1015,6 +1388,107 @@ class PlanningService:
             raise WebInputError("实际数据服务未启用")
         return self.live_data.sync(payload)
 
+    def start_live_job(self, payload: object) -> dict[str, object]:
+        if self.live_data is None:
+            raise WebInputError("实际数据服务未启用")
+        if not isinstance(payload, dict):
+            raise WebInputError("实际数据请求必须是 JSON 对象")
+        self._cleanup_jobs()
+        job_id = uuid.uuid4().hex
+        job = LivePlanningJob(job_id, dict(payload))
+        with self._jobs_lock:
+            self._jobs[job_id] = job
+        threading.Thread(
+            target=self._run_live_job,
+            args=(job,),
+            name=f"live-plan-{job_id[:8]}",
+            daemon=True,
+        ).start()
+        return job.document()
+
+    def live_job(self, job_id: str) -> dict[str, object]:
+        return self._get_job(job_id).document()
+
+    def stop_live_job(self, job_id: str) -> dict[str, object]:
+        job = self._get_job(job_id)
+        job.stop_event.set()
+        return job.document()
+
+    def _get_job(self, job_id: str) -> LivePlanningJob:
+        if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+            raise WebInputError("规划任务编号无效")
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+        if job is None:
+            raise WebInputError("规划任务不存在或已过期")
+        return job
+
+    def _cleanup_jobs(self) -> None:
+        cutoff = time_module.monotonic() - 30 * 60
+        with self._jobs_lock:
+            expired = [
+                job_id
+                for job_id, job in self._jobs.items()
+                if job.state != "running" and job.updated_at < cutoff
+            ]
+            for job_id in expired:
+                self._jobs.pop(job_id, None)
+            if len(self._jobs) > 32:
+                terminal = sorted(
+                    (job for job in self._jobs.values() if job.state != "running"),
+                    key=lambda item: item.updated_at,
+                )
+                for job in terminal[: len(self._jobs) - 32]:
+                    self._jobs.pop(job.job_id, None)
+
+    def _run_live_job(self, job: LivePlanningJob) -> None:
+        last_fingerprint = "[]"
+        last_improvement_at = time_module.monotonic()
+
+        def publish(services: tuple[TrainService, ...]) -> None:
+            nonlocal last_fingerprint, last_improvement_at
+            result = self._plan_services(job.payload, services, allow_missing=True)
+            fingerprint = json.dumps(
+                result.get("journeys", []), ensure_ascii=False, separators=(",", ":")
+            )
+            with job.lock:
+                job.service_count = len(services)
+                if fingerprint != last_fingerprint:
+                    job.result = result
+                    job.version += 1
+                    last_fingerprint = fingerprint
+                    last_improvement_at = time_module.monotonic()
+                job.updated_at = time_module.monotonic()
+
+        try:
+            assert self.live_data is not None
+            synced = self.live_data.sync(
+                job.payload,
+                progress_callback=publish,
+                should_stop=job.stop_event.is_set,
+                should_prioritize_unseen=lambda: (
+                    time_module.monotonic() - last_improvement_at
+                    >= UNSEEN_PRIORITY_STALL_SECONDS
+                ),
+            )
+            stopped = bool(synced.get("stopped")) or job.stop_event.is_set()
+            with job.lock:
+                job.state = "stopped" if stopped else "complete"
+                job.dataset = str(synced.get("dataset", ""))
+                job.service_count = int(synced.get("service_count", job.service_count))
+                job.updated_at = time_module.monotonic()
+        except Exception as exc:
+            with job.lock:
+                job.state = "stopped" if job.stop_event.is_set() else "failed"
+                if job.state == "failed":
+                    job.error = str(exc)
+                job.updated_at = time_module.monotonic()
+
+    def estimate_live(self, payload: object) -> dict[str, object]:
+        if self.live_data is None:
+            raise WebInputError("实际数据服务未启用")
+        return self.live_data.estimate(payload)
+
     def refresh_static(self) -> dict[str, object]:
         if self.static_refresh_callback is None:
             raise WebInputError("当前运行模式不允许手动更新静态数据")
@@ -1030,6 +1504,35 @@ class PlanningService:
         if not isinstance(dataset, str):
             raise WebInputError("请选择数据集")
         snapshot = self.repository.load(dataset)
+        return self._plan_snapshot(payload, snapshot)
+
+    def _plan_services(
+        self,
+        payload: Mapping[str, object],
+        services: Sequence[TrainService],
+        *,
+        allow_missing: bool,
+    ) -> dict[str, object]:
+        stations = tuple(
+            sorted({stop.station for service in services for stop in service.stops})
+        )
+        snapshot = DatasetSnapshot(
+            name="live-progress",
+            services=tuple(services),
+            stations=stations,
+            groups={},
+            dates=tuple(sorted({service.service_date.isoformat() for service in services})),
+            metadata={"source": "12306 progressive query"},
+        )
+        return self._plan_snapshot(payload, snapshot, allow_missing=allow_missing)
+
+    def _plan_snapshot(
+        self,
+        payload: Mapping[str, object],
+        snapshot: DatasetSnapshot,
+        *,
+        allow_missing: bool = False,
+    ) -> dict[str, object]:
         try:
             travel_date = date.fromisoformat(str(payload.get("date", "")))
         except ValueError as exc:
@@ -1048,8 +1551,12 @@ class PlanningService:
             for group in route_groups
         )
         if not (frozenset(route_groups[0]) & snapshot_stations):
+            if allow_missing:
+                return {"count": 0, "journeys": [], "metadata": dict(snapshot.metadata)}
             raise WebInputError("当前数据中没有可用的已选出发站")
         if not (frozenset(route_groups[-1]) & snapshot_stations):
+            if allow_missing:
+                return {"count": 0, "journeys": [], "metadata": dict(snapshot.metadata)}
             raise WebInputError("当前数据中没有可用的已选到达站")
         available_origins = available_route_groups[0]
         available_destinations = available_route_groups[-1]
@@ -1075,9 +1582,9 @@ class PlanningService:
                     minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)
                 ),
                 max_transfer=timedelta(
-                    minutes=_integer(payload.get("max_transfer"), "最长换乘时间", 90)
+                    minutes=_integer(payload.get("max_transfer"), "最长换乘时间", 60)
                 ),
-                limit=_integer(payload.get("limit"), "结果数量", 30),
+                limit=_integer(payload.get("limit"), "结果数量", 50),
             )
         except ValueError as exc:
             raise WebInputError(str(exc)) from exc
@@ -1108,7 +1615,7 @@ class PlanningService:
 
 def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "TicketPlanLocal/0.7.4"
+        server_version = "TicketPlanLocal/0.9.4"
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -1122,6 +1629,10 @@ def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPR
                     return
                 if parsed.path == "/api/live/catalog":
                     self._json(HTTPStatus.OK, service.live_catalog())
+                    return
+                job_match = re.fullmatch(r"/api/live/jobs/([0-9a-f]{32})", parsed.path)
+                if job_match:
+                    self._json(HTTPStatus.OK, service.live_job(job_match.group(1)))
                     return
                 if parsed.path == "/health":
                     self._json(HTTPStatus.OK, {"status": "ok"})
@@ -1144,10 +1655,18 @@ def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPR
 
         def do_POST(self) -> None:  # noqa: N802
             request_path = urlparse(self.path).path
-            allowed_paths = {"/api/plan", "/api/live/sync"}
+            allowed_paths = {
+                "/api/plan",
+                "/api/live/estimate",
+                "/api/live/sync",
+                "/api/live/jobs",
+            }
             if service.static_refresh_callback is not None:
                 allowed_paths.add("/api/community/refresh")
-            if request_path not in allowed_paths:
+            stop_match = re.fullmatch(
+                r"/api/live/jobs/([0-9a-f]{32})/stop", request_path
+            )
+            if request_path not in allowed_paths and not stop_match:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "接口不存在"})
                 return
             try:
@@ -1162,8 +1681,14 @@ def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPR
                     raise WebInputError("请求正文不是有效 JSON") from exc
                 if request_path == "/api/community/refresh":
                     result = service.refresh_static()
+                elif request_path == "/api/live/estimate":
+                    result = service.estimate_live(payload)
                 elif request_path == "/api/live/sync":
                     result = service.sync_live(payload)
+                elif request_path == "/api/live/jobs":
+                    result = service.start_live_job(payload)
+                elif stop_match:
+                    result = service.stop_live_job(stop_match.group(1))
                 else:
                     result = service.plan(payload)
                 self._json(HTTPStatus.OK, result)

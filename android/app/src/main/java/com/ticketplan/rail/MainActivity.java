@@ -1,9 +1,12 @@
 package com.ticketplan.rail;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -11,6 +14,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -22,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
+    private static final int NOTIFICATION_PERMISSION_REQUEST = 1001;
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private FrameLayout root;
     private WebView webView;
@@ -60,6 +65,12 @@ public final class MainActivity extends Activity {
                 // Keep the bundled or most recently updated static timetable.
             }
         });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        PlanningForegroundService.cancel(this);
     }
 
     private void showStartingView() {
@@ -101,8 +112,9 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/0.7.4");
+        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/0.9.4");
         WebView.setWebContentsDebuggingEnabled(false);
+        webView.addJavascriptInterface(new PlanningBridge(), "TicketPlanAndroid");
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -118,6 +130,51 @@ public final class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
         webView.loadUrl(url);
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                new String[] {Manifest.permission.POST_NOTIFICATIONS},
+                NOTIFICATION_PERMISSION_REQUEST
+            );
+        }
+    }
+
+    public final class PlanningBridge {
+        @JavascriptInterface
+        public void beginBackgroundSearch(int estimatedSeconds) {
+            runOnUiThread(() -> {
+                requestNotificationPermissionIfNeeded();
+                PlanningForegroundService.start(
+                    MainActivity.this,
+                    Math.max(0, estimatedSeconds)
+                );
+            });
+        }
+
+        @JavascriptInterface
+        public void completeBackgroundSearch(int resultCount) {
+            runOnUiThread(() -> PlanningForegroundService.complete(
+                MainActivity.this,
+                Math.max(0, resultCount)
+            ));
+        }
+
+        @JavascriptInterface
+        public void failBackgroundSearch(String errorMessage) {
+            runOnUiThread(() -> PlanningForegroundService.fail(
+                MainActivity.this,
+                errorMessage
+            ));
+        }
+
+        @JavascriptInterface
+        public void cancelBackgroundSearch() {
+            runOnUiThread(() -> PlanningForegroundService.cancel(MainActivity.this));
+        }
     }
 
     private void showStartupError(Throwable error) {

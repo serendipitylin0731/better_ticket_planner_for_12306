@@ -743,6 +743,11 @@ class Rail12306Provider:
         include_next_day: bool = True,
         exact_endpoints: bool = False,
         exact_vias: bool = False,
+        service_priority: Mapping[str, int] | None = None,
+        known_service_numbers: Iterable[str] = (),
+        on_service: Callable[[TrainService], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        should_prioritize_unseen: Callable[[], bool] | None = None,
     ) -> None:
         if not origins or not destinations:
             raise ValueError("origins and destinations must not be empty")
@@ -757,6 +762,11 @@ class Rail12306Provider:
         self.include_next_day = include_next_day
         self.exact_endpoints = exact_endpoints
         self.exact_vias = exact_vias
+        self.service_priority = dict(service_priority or {})
+        self.known_service_numbers = frozenset(known_service_numbers)
+        self.on_service = on_service
+        self.should_stop = should_stop or (lambda: False)
+        self.should_prioritize_unseen = should_prioritize_unseen or (lambda: False)
         self.resolved_origins: tuple[str, ...] = ()
         self.resolved_destinations: tuple[str, ...] = ()
         self.resolved_vias: tuple[str, ...] = ()
@@ -839,10 +849,14 @@ class Rail12306Provider:
 
         references: dict[tuple[date, str], TrainReference] = {}
         for source, target in pairs:
+            if self.should_stop():
+                break
             dates = [self.travel_date]
             if self.include_next_day and source in via_codes:
                 dates.append(self.travel_date + timedelta(days=1))
             for query_date in dates:
+                if self.should_stop():
+                    break
                 for reference in self.client.query_pair(query_date, source, target):
                     if self.exact_endpoints:
                         if (
@@ -871,10 +885,42 @@ class Rail12306Provider:
                         (reference.service_date, reference.internal_train_no), reference
                     )
 
+        references_in_order = list(references.values())
+        references_in_order.sort(
+            key=lambda reference: self.service_priority.get(
+                reference.train_no, 1_000_000_000
+            )
+        )
         services: dict[tuple[date, str], TrainService] = {}
-        for reference in references.values():
+        prioritizing_unseen = False
+        while references_in_order:
+            if self.should_stop():
+                break
+            if not prioritizing_unseen and self.should_prioritize_unseen():
+                prioritizing_unseen = any(
+                    not self._is_known_service(reference)
+                    for reference in references_in_order
+                )
+            reference_index = 0
+            if prioritizing_unseen:
+                reference_index = next(
+                    (
+                        index
+                        for index, item in enumerate(references_in_order)
+                        if not self._is_known_service(item)
+                    ),
+                    -1,
+                )
+                if reference_index < 0:
+                    prioritizing_unseen = False
+                    reference_index = 0
+            reference = references_in_order.pop(reference_index)
             service = self.client.train_stops(reference)
-            services.setdefault(service.service_key, service)
+            if service.service_key in services:
+                continue
+            services[service.service_key] = service
+            if self.on_service is not None:
+                self.on_service(service)
         return tuple(
             sorted(
                 services.values(),
@@ -884,3 +930,7 @@ class Rail12306Provider:
                 ),
             )
         )
+
+    def _is_known_service(self, reference: TrainReference) -> bool:
+        numbers = (reference.train_no, *reference.train_no.split("/"))
+        return any(number in self.known_service_numbers for number in numbers)

@@ -72,9 +72,9 @@ class Query:
     max_transfers: int = 0
     allowed_train_types: frozenset[str] | None = None
     min_transfer: timedelta = timedelta(minutes=15)
-    max_transfer: timedelta = timedelta(minutes=90)
+    max_transfer: timedelta = timedelta(minutes=60)
     max_journey_duration: timedelta = timedelta(hours=48)
-    limit: int = 30
+    limit: int = 50
 
     def __post_init__(self) -> None:
         if not self.origins or not self.destinations:
@@ -95,8 +95,8 @@ class Query:
             raise ValueError("max_transfer must not be shorter than min_transfer")
         if self.max_journey_duration <= timedelta(0):
             raise ValueError("max_journey_duration must be positive")
-        if not 1 <= self.limit <= 30:
-            raise ValueError("limit must be between 1 and 30")
+        if not 1 <= self.limit <= 50:
+            raise ValueError("limit must be between 1 and 50")
         if self.departure_start and self.departure_end:
             if self.departure_start >= self.departure_end:
                 raise ValueError("departure window must be non-empty")

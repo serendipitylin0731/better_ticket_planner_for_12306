@@ -91,8 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--arrive-after", help="HH:MM 或 YYYY-MM-DDTHH:MM")
     parser.add_argument("--arrive-before", help="HH:MM 或 YYYY-MM-DDTHH:MM")
     parser.add_argument("--min-transfer", type=_minutes, default=timedelta(minutes=15))
-    parser.add_argument("--max-transfer", type=_minutes, default=timedelta(minutes=90))
-    parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument("--max-transfer", type=_minutes, default=timedelta(minutes=60))
+    parser.add_argument("--limit", type=int, default=50)
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
     return parser
 

@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from ticket_plan.models import TrainService
 from ticket_plan.providers import JsonTimetableProvider, timetable_document
 from ticket_plan.rail12306 import (
     LEFT_TICKET_INIT_URL,
@@ -483,6 +484,109 @@ class ProviderContractTests(unittest.TestCase):
             date(2026, 9, 20), "JAA", "YBB"
         )
         client.train_stops.assert_called_once_with(exact)
+
+    def test_stop_details_follow_static_priority_and_publish_progress(self) -> None:
+        catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
+        slower = TrainReference(
+            "slower", "G2", "JAA", "YBB", date(2026, 9, 20)
+        )
+        better = TrainReference(
+            "better", "G1", "JAA", "YBB", date(2026, 9, 20)
+        )
+        client = Mock()
+        client.station_catalog.return_value = catalog
+        client.query_pair.return_value = (slower, better)
+        client.train_stops.side_effect = lambda reference: parse_train_stops(
+            fixture_json("train_stops.json"), reference
+        )
+        published: list[str] = []
+        provider = Rail12306Provider(
+            client,
+            travel_date=date(2026, 9, 20),
+            origins=("甲城站",),
+            destinations=("乙城站",),
+            include_next_day=False,
+            service_priority={"G1": 0, "G2": 1},
+            on_service=lambda service: published.append(service.train_no),
+        )
+
+        provider.load()
+
+        self.assertEqual(
+            [better, slower],
+            [call.args[0] for call in client.train_stops.call_args_list],
+        )
+        self.assertEqual(["G1", "G2"], published)
+
+    def test_provider_stops_before_requesting_remaining_train_details(self) -> None:
+        catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
+        references = (
+            TrainReference("first", "G1", "JAA", "YBB", date(2026, 9, 20)),
+            TrainReference("second", "G2", "JAA", "YBB", date(2026, 9, 20)),
+        )
+        client = Mock()
+        client.station_catalog.return_value = catalog
+        client.query_pair.return_value = references
+        client.train_stops.side_effect = lambda reference: parse_train_stops(
+            fixture_json("train_stops.json"), reference
+        )
+        stopped = False
+
+        def publish(service: TrainService) -> None:
+            nonlocal stopped
+            stopped = True
+
+        provider = Rail12306Provider(
+            client,
+            travel_date=date(2026, 9, 20),
+            origins=("甲城站",),
+            destinations=("乙城站",),
+            include_next_day=False,
+            on_service=publish,
+            should_stop=lambda: stopped,
+        )
+
+        services = provider.load()
+
+        self.assertEqual(1, len(services))
+        client.train_stops.assert_called_once_with(references[0])
+
+    def test_stalled_search_checks_all_static_missing_trains_before_resuming(self) -> None:
+        catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
+        best = TrainReference("best", "G1", "JAA", "YBB", date(2026, 9, 20))
+        remaining = TrainReference("remaining", "G2", "JAA", "YBB", date(2026, 9, 20))
+        unseen_one = TrainReference("unseen-1", "X1", "JAA", "YBB", date(2026, 9, 20))
+        unseen_two = TrainReference("unseen-2", "X2", "JAA", "YBB", date(2026, 9, 20))
+        client = Mock()
+        client.station_catalog.return_value = catalog
+        client.query_pair.return_value = (remaining, unseen_one, best, unseen_two)
+        client.train_stops.side_effect = lambda reference: parse_train_stops(
+            fixture_json("train_stops.json"), reference
+        )
+        stalled = False
+
+        def publish(service: TrainService) -> None:
+            nonlocal stalled
+            stalled = True
+
+        provider = Rail12306Provider(
+            client,
+            travel_date=date(2026, 9, 20),
+            origins=("甲城站",),
+            destinations=("乙城站",),
+            include_next_day=False,
+            service_priority={"G1": 0, "G2": 1},
+            known_service_numbers={"G1", "G2"},
+            on_service=publish,
+            should_prioritize_unseen=lambda: stalled,
+        )
+
+        provider.load()
+
+        self.assertEqual(
+            [best, unseen_one, unseen_two, remaining],
+            [call.args[0] for call in client.train_stops.call_args_list],
+        )
 
     def test_exact_auto_via_filters_both_sides_before_stop_queries(self) -> None:
         catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))

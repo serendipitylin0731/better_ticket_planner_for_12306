@@ -128,7 +128,7 @@ class JourneyPlannerTests(unittest.TestCase):
 
     def test_limit_is_applied_after_ranking(self) -> None:
         services = []
-        for minute in range(31):
+        for minute in range(51):
             departure = datetime(2026, 9, 20, 6, 0) + timedelta(minutes=minute)
             services.append(
                 TrainService(
@@ -146,10 +146,10 @@ class JourneyPlannerTests(unittest.TestCase):
                 origins=frozenset({"A"}),
                 destinations=frozenset({"B"}),
                 max_transfers=0,
-                limit=30,
+                limit=50,
             )
         )
-        self.assertEqual(30, len(journeys))
+        self.assertEqual(50, len(journeys))
         self.assertNotIn(("G000",), [item.train_numbers for item in journeys])
 
     def test_small_dataset_keeps_two_transfer_route_complete(self) -> None:
@@ -231,7 +231,8 @@ class QueryValidationTests(unittest.TestCase):
             destinations=frozenset({"乙城站"}),
         )
         self.assertEqual(0, query.max_transfers)
-        self.assertEqual(timedelta(minutes=90), query.max_transfer)
+        self.assertEqual(timedelta(minutes=60), query.max_transfer)
+        self.assertEqual(50, query.limit)
 
     def test_rejects_overlapping_station_sets(self) -> None:
         with self.assertRaisesRegex(ValueError, "overlap"):
