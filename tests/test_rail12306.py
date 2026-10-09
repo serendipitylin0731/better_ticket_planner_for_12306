@@ -518,6 +518,63 @@ class ProviderContractTests(unittest.TestCase):
         )
         self.assertEqual(["G1", "G2"], published)
 
+    def test_allowed_service_numbers_fetch_only_target_static_train(self) -> None:
+        catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
+        target = TrainReference(
+            "target", "G1/G11", "JAA", "YBB", date(2026, 9, 20)
+        )
+        unrelated = TrainReference(
+            "unrelated", "G2", "JAA", "YBB", date(2026, 9, 20)
+        )
+        client = Mock()
+        client.station_catalog.return_value = catalog
+        client.query_pair.return_value = (unrelated, target)
+        client.train_stops.side_effect = lambda reference: parse_train_stops(
+            fixture_json("train_stops.json"), reference
+        )
+        provider = Rail12306Provider(
+            client,
+            travel_date=date(2026, 9, 20),
+            origins=("甲城站",),
+            destinations=("乙城站",),
+            include_next_day=False,
+            allowed_service_numbers=("G11",),
+        )
+
+        provider.load()
+
+        client.train_stops.assert_called_once_with(target)
+
+    def test_same_internal_train_merges_public_numbers_with_slash(self) -> None:
+        catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
+        first_number = TrainReference(
+            "physical-train", "G1", "JAA", "YBB", date(2026, 9, 20)
+        )
+        second_number = TrainReference(
+            "physical-train", "G2", "JAA", "YBB", date(2026, 9, 20)
+        )
+        client = Mock()
+        client.station_catalog.return_value = catalog
+        client.query_pair.return_value = (first_number, second_number)
+        client.train_stops.side_effect = lambda reference: parse_train_stops(
+            fixture_json("train_stops.json"), reference
+        )
+        provider = Rail12306Provider(
+            client,
+            travel_date=date(2026, 9, 20),
+            origins=("甲城站",),
+            destinations=("乙城站",),
+            include_next_day=False,
+        )
+
+        services = provider.load()
+
+        self.assertEqual(1, len(services))
+        self.assertEqual("G1/G2", services[0].train_no)
+        self.assertEqual("physical-train", services[0].service_id)
+        requested_reference = client.train_stops.call_args.args[0]
+        self.assertEqual("G1/G2", requested_reference.train_no)
+
     def test_provider_stops_before_requesting_remaining_train_details(self) -> None:
         catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
         references = (

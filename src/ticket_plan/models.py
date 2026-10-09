@@ -25,10 +25,13 @@ class TrainService:
     train_no: str
     service_date: date
     stops: tuple[Stop, ...]
+    service_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.train_no.strip():
             raise ValueError("train_no must not be empty")
+        if self.service_id is not None and not self.service_id.strip():
+            raise ValueError("service_id must not be empty")
         if len(self.stops) < 2:
             raise ValueError(f"{self.train_no} must have at least two stops")
         previous: datetime | None = None
@@ -49,7 +52,7 @@ class TrainService:
 
     @property
     def service_key(self) -> tuple[date, str]:
-        return self.service_date, self.train_no
+        return self.service_date, self.service_id or self.train_no
 
     @property
     def train_type(self) -> str:
@@ -65,6 +68,8 @@ class Query:
     origins: frozenset[str]
     destinations: frozenset[str]
     required_station_groups: tuple[frozenset[str], ...] = ()
+    origin_station_groups: tuple[frozenset[str], ...] = ()
+    destination_station_groups: tuple[frozenset[str], ...] = ()
     departure_start: datetime | None = None
     departure_end: datetime | None = None
     arrival_start: datetime | None = None
@@ -81,12 +86,18 @@ class Query:
             raise ValueError("origins and destinations must not be empty")
         if self.origins & self.destinations:
             raise ValueError("origins and destinations must not overlap")
-        route_groups = (self.origins, *self.required_station_groups, self.destinations)
+        origin_groups = self.origin_station_groups or (self.origins,)
+        destination_groups = self.destination_station_groups or (self.destinations,)
+        route_groups = (*origin_groups, *self.required_station_groups, *destination_groups)
         if any(not group for group in route_groups):
             raise ValueError("required station groups must not be empty")
+        if frozenset().union(*origin_groups) != self.origins:
+            raise ValueError("origin station groups must exactly cover origins")
+        if frozenset().union(*destination_groups) != self.destinations:
+            raise ValueError("destination station groups must exactly cover destinations")
         for index, group in enumerate(route_groups):
             if any(group & following for following in route_groups[index + 1 :]):
-                raise ValueError("ordered station groups must not overlap")
+                raise ValueError("station groups must not overlap")
         if not 0 <= self.max_transfers <= 3:
             raise ValueError("max_transfers must be between 0 and 3")
         if self.min_transfer < timedelta(0):
@@ -116,6 +127,14 @@ class Query:
             self.travel_date + timedelta(days=1), datetime.min.time()
         )
 
+    @property
+    def effective_origin_station_groups(self) -> tuple[frozenset[str], ...]:
+        return self.origin_station_groups or (self.origins,)
+
+    @property
+    def effective_destination_station_groups(self) -> tuple[frozenset[str], ...]:
+        return self.destination_station_groups or (self.destinations,)
+
     def accepts_train(self, service: TrainService) -> bool:
         if not self.allowed_train_types:
             return True
@@ -133,6 +152,7 @@ class JourneyLeg:
     destination: str
     departure: datetime
     arrival: datetime
+    service_id: str | None = None
 
     @property
     def duration(self) -> timedelta:
@@ -140,7 +160,21 @@ class JourneyLeg:
 
     @property
     def service_key(self) -> tuple[date, str]:
-        return self.service_date, self.train_no
+        return self.service_date, self.service_id or self.train_no
+
+
+def merge_train_numbers(*numbers: str) -> str:
+    aliases = tuple(
+        dict.fromkeys(
+            alias.strip()
+            for number in numbers
+            for alias in number.split("/")
+            if alias.strip()
+        )
+    )
+    if not aliases:
+        raise ValueError("train number aliases must not be empty")
+    return "/".join(aliases)
 
 
 @dataclass(frozen=True, order=True, slots=True)

@@ -41,6 +41,68 @@ class JourneyPlannerTests(unittest.TestCase):
         self.assertTrue(all(item.transfers == 0 for item in journeys))
         self.assertNotIn(("D200", "G201"), [item.train_numbers for item in journeys])
 
+    def test_train_that_completes_route_is_not_used_for_transfer_branch(self) -> None:
+        journeys = self.planner.plan(
+            self.query(
+                origins=frozenset({"甲城站"}),
+                destinations=frozenset({"乙城站"}),
+                max_transfers=1,
+            )
+        )
+        self.assertIn(("G100",), [item.train_numbers for item in journeys])
+        self.assertFalse(
+            any(
+                journey.transfers and journey.train_numbers[0] == "G100"
+                for journey in journeys
+            )
+        )
+
+    def test_train_reaching_destination_may_transfer_when_required_p_is_missing(self) -> None:
+        def moment(hour: int, minute: int) -> datetime:
+            return datetime(2026, 9, 20, hour, minute)
+
+        services = (
+            TrainService(
+                "D1",
+                TRAVEL_DATE,
+                (
+                    Stop("X", None, moment(8, 0)),
+                    Stop("M", moment(8, 30), moment(8, 32)),
+                    Stop("Y", moment(9, 30), None),
+                ),
+            ),
+            TrainService(
+                "D2",
+                TRAVEL_DATE,
+                (
+                    Stop("M", None, moment(8, 50)),
+                    Stop("P", moment(9, 10), None),
+                ),
+            ),
+            TrainService(
+                "D3",
+                TRAVEL_DATE,
+                (
+                    Stop("P", None, moment(9, 30)),
+                    Stop("Y", moment(10, 0), None),
+                ),
+            ),
+        )
+        journeys = JourneyPlanner(services).plan(
+            Query(
+                travel_date=TRAVEL_DATE,
+                origins=frozenset({"X"}),
+                destinations=frozenset({"Y"}),
+                required_station_groups=(frozenset({"P"}),),
+                max_transfers=2,
+                min_transfer=timedelta(minutes=10),
+                max_transfer=timedelta(minutes=30),
+            )
+        )
+        self.assertEqual(
+            [("D1", "D2", "D3")], [journey.train_numbers for journey in journeys]
+        )
+
     def test_ordered_station_groups_match_one_station_from_each_group(self) -> None:
         journeys = self.planner.plan(
             self.query(
@@ -69,6 +131,24 @@ class JourneyPlannerTests(unittest.TestCase):
             )
         )
         self.assertEqual([], journeys)
+
+    def test_origin_and_destination_groups_are_each_required_but_unordered(self) -> None:
+        journeys = self.planner.plan(
+            self.query(
+                origins=frozenset({"甲城站", "甲城东站"}),
+                destinations=frozenset({"乙城站", "乙城东站"}),
+                origin_station_groups=(
+                    frozenset({"甲城东站"}),
+                    frozenset({"甲城站"}),
+                ),
+                destination_station_groups=(
+                    frozenset({"乙城东站"}),
+                    frozenset({"乙城站"}),
+                ),
+                max_transfers=0,
+            )
+        )
+        self.assertEqual([("G100",)], [item.train_numbers for item in journeys])
 
     def test_merges_equivalent_origin_and_destination_stations(self) -> None:
         journeys = self.planner.plan(self.query(max_transfers=0))

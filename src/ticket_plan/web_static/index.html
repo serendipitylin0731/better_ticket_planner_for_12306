@@ -92,7 +92,7 @@
             <button class="primary-button" id="submit-button" type="submit"><span>自动规划</span><span aria-hidden="true">→</span></button>
             <label class="background-search-option" id="background-search-option" hidden>
               <input id="background-search" type="checkbox">
-              <span>允许后台静默搜索，搜索成功将通知</span>
+              <span>退到后台后静默搜索，完成时将通知</span>
             </label>
             <button class="secondary-button" id="static-plan-button" type="button">用静态数据生成</button>
             <p class="dataset-summary">
@@ -103,31 +103,7 @@
           </aside>
 
           <section class="results-panel" aria-labelledby="results-title">
-            <div class="route-selectors">
-              <div class="station-group-list" id="origin-group-list">
-                <fieldset class="station-fieldset" data-group-key="origin">
-                  <legend><span class="route-index">A1</span><span class="group-title">出发车站</span><button class="group-add-button" id="add-origin-group" type="button">＋途径</button></legend>
-                  <div class="station-search-wrap">
-                    <input class="station-search" id="origin-search" type="search" placeholder="搜索城市、车站或拼音" autocomplete="off">
-                    <span class="selection-count" id="origin-count">已选 0</span>
-                  </div>
-                  <div class="station-options" id="origin-stations"></div>
-                </fieldset>
-              </div>
-
-              <div class="route-link" aria-hidden="true"><span></span></div>
-
-              <div class="station-group-list" id="destination-group-list">
-                <fieldset class="station-fieldset" data-group-key="destination">
-                  <legend><span class="route-index destination">B1</span><span class="group-title">到达车站</span><button class="group-add-button" id="add-destination-group" type="button">＋途径</button></legend>
-                  <div class="station-search-wrap">
-                    <input class="station-search" id="destination-search" type="search" placeholder="搜索城市、车站或拼音" autocomplete="off">
-                    <span class="selection-count" id="destination-count">已选 0</span>
-                  </div>
-                  <div class="station-options" id="destination-stations"></div>
-                </fieldset>
-              </div>
-            </div>
+            <div class="route-selectors" id="route-sequence"></div>
 
             <div class="results-heading">
               <div>

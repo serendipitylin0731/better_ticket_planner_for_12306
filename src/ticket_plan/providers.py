@@ -77,6 +77,9 @@ class JsonTimetableProvider:
         train_no = raw["train_no"]
         if not isinstance(train_no, str):
             raise TimetableDataError("train_no must be a string")
+        service_id = raw.get("service_id")
+        if service_id is not None and not isinstance(service_id, str):
+            raise TimetableDataError("service_id must be a string or null")
         try:
             service_date = date.fromisoformat(raw["service_date"])
         except (TypeError, ValueError) as exc:
@@ -116,6 +119,7 @@ class JsonTimetableProvider:
                 train_no=train_no.strip(),
                 service_date=service_date,
                 stops=tuple(stops),
+                service_id=service_id.strip() if service_id else None,
             )
         except ValueError as exc:
             raise TimetableDataError(str(exc)) from exc
@@ -160,12 +164,13 @@ def timetable_document(
                 encoded["arrival_day"] = arrival_day
                 encoded["departure_day"] = departure_day
             stops.append(encoded)
-        encoded_services.append(
-            {
-                "train_no": service.train_no,
-                "service_date": service.service_date.isoformat(),
-                "stops": stops,
-            }
-        )
+        encoded_service: dict[str, object] = {
+            "train_no": service.train_no,
+            "service_date": service.service_date.isoformat(),
+            "stops": stops,
+        }
+        if service.service_id:
+            encoded_service["service_id"] = service.service_id
+        encoded_services.append(encoded_service)
     result["services"] = encoded_services
     return result

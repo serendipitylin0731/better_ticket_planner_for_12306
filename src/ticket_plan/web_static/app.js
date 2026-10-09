@@ -21,6 +21,7 @@ const state = {
   destination: firstDestinationGroup,
   originGroups: [firstOriginGroup],
   destinationGroups: [firstDestinationGroup],
+  waypointGroups: [],
   via: new Set(),
   liveCatalog: [],
   placeSelectors: new Map(),
@@ -373,20 +374,32 @@ function parsePlaces(value) {
 function selectedEndpoints() {
   return {
     originGroups: state.originGroups.map((group) => [...group]),
+    waypointGroups: state.waypointGroups.map((group) => [...group]),
     destinationGroups: state.destinationGroups.map((group) => [...group]),
-    origins: [...state.originGroups[0]],
-    destinations: [...state.destinationGroups.at(-1)],
+    origins: [...new Set(state.originGroups.flatMap((group) => [...group]))],
+    destinations: [...new Set(state.destinationGroups.flatMap((group) => [...group]))],
   };
 }
 
 function validateEndpoints({ live = false } = {}) {
   const selection = selectedEndpoints();
-  const routeGroups = [...selection.originGroups, ...selection.destinationGroups];
+  const routeGroups = [
+    ...selection.originGroups,
+    ...selection.waypointGroups,
+    ...selection.destinationGroups,
+  ];
   const emptyIndex = routeGroups.findIndex((group) => !group.length);
   if (emptyIndex !== -1) {
-    const label = emptyIndex < selection.originGroups.length
-      ? `A${emptyIndex + 1}`
-      : `B${emptyIndex - selection.originGroups.length + 1}`;
+    let label = selection.originGroups.length === 1 ? "A" : `A${emptyIndex + 1}`;
+    if (emptyIndex >= selection.originGroups.length) {
+      const waypointIndex = emptyIndex - selection.originGroups.length;
+      label = waypointIndex < selection.waypointGroups.length
+        ? (selection.waypointGroups.length === 1 ? "P" : `P${waypointIndex + 1}`)
+        : (() => {
+          const destinationIndex = waypointIndex - selection.waypointGroups.length;
+          return selection.destinationGroups.length === 1 ? "B" : `B${destinationIndex + 1}`;
+        })();
+    }
     throw new Error(`请至少为 ${label} 选择一个车站。`);
   }
   if (live && routeGroups.some((group) => group.length > 4)) {
@@ -395,8 +408,9 @@ function validateEndpoints({ live = false } = {}) {
   return selection;
 }
 
-function restoreEndpointGroups(originGroups, destinationGroups) {
+function restoreEndpointGroups(originGroups, waypointGroups, destinationGroups) {
   state.originGroups = originGroups.map((group) => new Set(group));
+  state.waypointGroups = waypointGroups.map((group) => new Set(group));
   state.destinationGroups = destinationGroups.map((group) => new Set(group));
   state.origin = state.originGroups[0];
   state.destination = state.destinationGroups[0];
@@ -422,6 +436,7 @@ function liveRequestPayload(selection, date) {
     origins: selection.origins,
     destinations: selection.destinations,
     origin_groups: selection.originGroups,
+    waypoint_groups: selection.waypointGroups,
     destination_groups: selection.destinationGroups,
     vias: Number($("#max-transfers").value) > 0 ? [...state.via] : [],
     max_transfers: Number($("#max-transfers").value),
@@ -452,7 +467,7 @@ async function syncFreshLiveData(selection, date, payload) {
     body: JSON.stringify(payload),
   });
   await refreshDatasetList(result.dataset, false);
-  restoreEndpointGroups(selection.originGroups, selection.destinationGroups);
+  restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
   setPlanStatus(`已获取 ${result.service_count} 个实际车次，正在规划…`);
   return result;
 }
@@ -468,7 +483,7 @@ async function loadServerStaticData(selection, date) {
   }
   state.latestStaticDataset = selected.name;
   await loadDataset(selected.name, false);
-  restoreEndpointGroups(selection.originGroups, selection.destinationGroups);
+  restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
   state.travelDate = date;
 }
 
@@ -486,7 +501,7 @@ async function refreshStaticNow() {
       body: "{}",
     });
     await refreshDatasetList(result.dataset, false);
-    restoreEndpointGroups(selection.originGroups, selection.destinationGroups);
+    restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
     if (travelDate) {
       state.travelDate = travelDate;
       $("#travel-date").value = travelDate;
@@ -635,17 +650,21 @@ function renderSelectors() {
 
 function routeGroupKeys() {
   return [
-    ...state.originGroups.map((_, index) => index ? `origin-${index}` : "origin"),
-    ...state.destinationGroups.map((_, index) => index ? `destination-${index}` : "destination"),
+    ...state.originGroups.map((_, index) => `origin-${index}`),
+    ...state.waypointGroups.map((_, index) => `waypoint-${index}`),
+    ...state.destinationGroups.map((_, index) => `destination-${index}`),
   ];
 }
 
 function selectedStationsFor(kind) {
   if (kind === "via") return state.via;
-  const match = kind.match(/^(origin|destination)(?:-(\d+))?$/);
+  const originMatch = kind.match(/^origin-(\d+)$/);
+  if (originMatch) return state.originGroups[Number(originMatch[1])];
+  const destinationMatch = kind.match(/^destination-(\d+)$/);
+  if (destinationMatch) return state.destinationGroups[Number(destinationMatch[1])];
+  const match = kind.match(/^waypoint-(\d+)$/);
   if (!match) throw new Error(`未知车站组：${kind}`);
-  const groups = match[1] === "origin" ? state.originGroups : state.destinationGroups;
-  return groups[Number(match[2] || 0)];
+  return state.waypointGroups[Number(match[1])];
 }
 
 function stationGroupElements(kind) {
@@ -664,108 +683,142 @@ function stationGroupElements(kind) {
   };
 }
 
-function routeLinkElement() {
+function routeLinkElement(insertIndex) {
   const link = document.createElement("div");
   link.className = "route-link";
-  link.setAttribute("aria-hidden", "true");
-  link.append(document.createElement("span"));
+  const arrow = document.createElement("span");
+  arrow.setAttribute("aria-hidden", "true");
+  const add = element("button", "route-add-waypoint", "＋途径");
+  add.type = "button";
+  add.setAttribute("aria-label", "在此处添加途径车站");
+  add.addEventListener("click", () => addWaypointGroup(insertIndex));
+  link.append(arrow, add);
   return link;
 }
 
-function createRouteGroupFieldset(kind, index, isFinalDestination) {
+function createRouteGroupFieldset(kind, index = 0) {
   const key = `${kind}-${index}`;
-  const letter = kind === "origin" ? "A" : "B";
+  const isOrigin = kind === "origin";
+  const isDestination = kind === "destination";
+  const groupCount = isOrigin
+    ? state.originGroups.length
+    : (isDestination ? state.destinationGroups.length : state.waypointGroups.length);
+  const waypointLabel = state.waypointGroups.length === 1 ? "P" : `P${index + 1}`;
+  const label = isOrigin
+    ? (groupCount === 1 ? "A" : `A${index + 1}`)
+    : (isDestination ? (groupCount === 1 ? "B" : `B${index + 1}`) : waypointLabel);
   const fieldset = document.createElement("fieldset");
   fieldset.className = "station-fieldset";
   fieldset.dataset.groupKey = key;
   const legend = document.createElement("legend");
-  const badge = element("span", `route-index${kind === "destination" ? " destination" : ""}`, `${letter}${index + 1}`);
-  const title = element(
-    "span",
-    "group-title",
-    isFinalDestination ? "到达车站" : "途径车站",
-  );
-  const action = element(
-    "button",
-    isFinalDestination ? "group-add-button" : "group-remove-button",
-    isFinalDestination ? "＋途径" : "删除",
-  );
-  action.type = "button";
-  action.addEventListener("click", () => (
-    isFinalDestination ? addRouteGroup(kind) : removeRouteGroup(kind, index)
-  ));
-  legend.append(badge, title, action);
+  const badgeKind = isDestination ? " destination" : (kind === "waypoint" ? " waypoint" : "");
+  const badge = element("span", `route-index${badgeKind}`, label);
+  const title = element("span", "group-title", isOrigin ? "出发车站" : (isDestination ? "到达车站" : "途径车站"));
+  legend.append(badge, title);
+  if (kind === "waypoint") {
+    const remove = element("button", "group-remove-button", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", () => removeWaypointGroup(index));
+    legend.append(remove);
+  } else {
+    const groups = isOrigin ? state.originGroups : state.destinationGroups;
+    if (index === groups.length - 1) {
+      const add = element("button", "group-add-button", isOrigin ? "＋起点组" : "＋终点组");
+      add.type = "button";
+      add.addEventListener("click", () => addEndpointGroup(kind));
+      legend.append(add);
+    }
+    if (groups.length > 1) {
+      const remove = element("button", "group-remove-button", "删除");
+      remove.type = "button";
+      remove.addEventListener("click", () => removeEndpointGroup(kind, index));
+      legend.append(remove);
+    }
+  }
   const wrap = element("div", "station-search-wrap");
   const search = document.createElement("input");
   search.className = "station-search";
+  if (isOrigin) search.id = "origin-search";
+  if (isDestination) search.id = "destination-search";
   search.type = "search";
   search.placeholder = "搜索城市、车站或拼音";
   search.autocomplete = "off";
   search.addEventListener("input", () => scheduleStationRender(key));
   const count = element("span", "selection-count", "已选 0");
+  if (isOrigin) count.id = "origin-count";
+  if (isDestination) count.id = "destination-count";
   wrap.append(search, count);
   const options = element("div", "station-options");
+  if (isOrigin) options.id = "origin-stations";
+  if (isDestination) options.id = "destination-stations";
   fieldset.append(legend, wrap, options);
   return fieldset;
 }
 
 function renderRouteGroupStructure() {
+  const searchValues = new Map(
+    routeGroupKeys().map((key) => [key, stationGroupElements(key).search?.value || ""]),
+  );
   state.stationRenderFrames.forEach((frame) => cancelAnimationFrame(frame));
   state.stationRenderFrames.clear();
-  [["origin", state.originGroups], ["destination", state.destinationGroups]].forEach(([kind, groups]) => {
-    const list = $(`#${kind}-group-list`);
-    [...list.children].slice(1).forEach((node) => node.remove());
-    list.querySelector(".group-title").textContent = (
-      kind === "origin" || groups.length > 1 ? "途径车站" : "到达车站"
-    );
-    if (kind === "origin") list.querySelector(".group-title").textContent = "出发车站";
-    if (kind === "destination") {
-      const baseAction = list.querySelector("legend button");
-      const isOnlyGroup = groups.length === 1;
-      baseAction.className = isOnlyGroup ? "group-add-button" : "group-remove-button";
-      baseAction.textContent = isOnlyGroup ? "＋途径" : "删除";
-      baseAction.onclick = () => (
-        isOnlyGroup ? addRouteGroup("destination") : removeRouteGroup("destination", 0)
-      );
-    }
-    groups.slice(1).forEach((_, offset) => {
-      const index = offset + 1;
-      const isFinalDestination = kind === "destination" && index === groups.length - 1;
-      list.append(
-        routeLinkElement(),
-        createRouteGroupFieldset(kind, index, isFinalDestination),
-      );
-    });
+  const sequence = $("#route-sequence");
+  const nodes = state.originGroups.map((_, index) => createRouteGroupFieldset("origin", index));
+  if (state.originGroups.length > 1) {
+    nodes.push(element("p", "phase-order-note", "A 组均需经过，组间顺序不限"));
+  }
+  state.waypointGroups.forEach((_, index) => {
+    nodes.push(routeLinkElement(index), createRouteGroupFieldset("waypoint", index));
+  });
+  nodes.push(routeLinkElement(state.waypointGroups.length));
+  if (state.destinationGroups.length > 1) {
+    nodes.push(element("p", "phase-order-note", "B 组均需经过，组间顺序不限"));
+  }
+  state.destinationGroups.forEach((_, index) => {
+    nodes.push(createRouteGroupFieldset("destination", index));
+  });
+  sequence.replaceChildren(...nodes);
+  routeGroupKeys().forEach((key) => {
+    const search = stationGroupElements(key).search;
+    if (search) search.value = searchValues.get(key) || "";
   });
 }
 
-function addRouteGroup(kind) {
+function addEndpointGroup(kind) {
   const groups = kind === "origin" ? state.originGroups : state.destinationGroups;
   if (groups.length >= 8) {
-    setPlanStatus("每端最多设置 8 个有序车站组。", "error");
+    setPlanStatus(`${kind === "origin" ? "A" : "B"} 最多设置 8 个车站组。`, "error");
     return;
   }
-  if (kind === "destination") {
-    groups.splice(groups.length - 1, 0, new Set());
-    state.destination = groups[0];
-    $("#destination-search").value = "";
-  } else {
-    groups.push(new Set());
-  }
+  groups.push(new Set());
+  state.origin = state.originGroups[0];
+  state.destination = state.destinationGroups[0];
   renderRouteGroupStructure();
   renderSelectors();
 }
 
-function removeRouteGroup(kind, index) {
+function removeEndpointGroup(kind, index) {
   const groups = kind === "origin" ? state.originGroups : state.destinationGroups;
-  if (index < 0 || index >= groups.length) return;
-  if (kind === "origin" && index === 0) return;
-  if (kind === "destination" && (groups.length === 1 || index === groups.length - 1)) return;
+  if (groups.length <= 1 || index < 0 || index >= groups.length) return;
   groups.splice(index, 1);
-  if (kind === "destination") {
-    state.destination = groups[0];
-    if (index === 0) $("#destination-search").value = "";
+  state.origin = state.originGroups[0];
+  state.destination = state.destinationGroups[0];
+  renderRouteGroupStructure();
+  renderSelectors();
+}
+
+function addWaypointGroup(index) {
+  if (state.waypointGroups.length >= 8) {
+    setPlanStatus("最多设置 8 个途径车站组。", "error");
+    return;
   }
+  state.waypointGroups.splice(index, 0, new Set());
+  renderRouteGroupStructure();
+  renderSelectors();
+}
+
+function removeWaypointGroup(index) {
+  if (index < 0 || index >= state.waypointGroups.length) return;
+  state.waypointGroups.splice(index, 1);
   renderRouteGroupStructure();
   renderSelectors();
 }
@@ -840,7 +893,7 @@ function toggleStation(kind, station, checked) {
   }
   const selected = selectedStationsFor(kind);
   if (checked) {
-    [...state.originGroups, ...state.destinationGroups].forEach((group) => {
+    [...state.originGroups, ...state.waypointGroups, ...state.destinationGroups].forEach((group) => {
       if (group !== selected) group.delete(station);
     });
     selected.add(station);
@@ -866,6 +919,7 @@ function updateTransferControls() {
 function resetForm() {
   state.originGroups = [new Set()];
   state.destinationGroups = [new Set()];
+  state.waypointGroups = [];
   state.origin = state.originGroups[0];
   state.destination = state.destinationGroups[0];
   state.via.clear();
@@ -1004,7 +1058,11 @@ function planningFailed(error) {
 async function planActiveDataset() {
   const datasetStations = new Set(state.stations);
   const selection = selectedEndpoints();
-  const routeGroups = [...selection.originGroups, ...selection.destinationGroups];
+  const routeGroups = [
+    ...selection.originGroups,
+    ...selection.waypointGroups,
+    ...selection.destinationGroups,
+  ];
   if (!routeGroups[0].some((station) => datasetStations.has(station))) {
     throw new Error("当前数据中没有可用的已选出发站");
   }
@@ -1017,6 +1075,7 @@ async function planActiveDataset() {
     origins: selection.origins,
     destinations: selection.destinations,
     origin_groups: selection.originGroups,
+    waypoint_groups: selection.waypointGroups,
     destination_groups: selection.destinationGroups,
     max_transfers: Number($("#max-transfers").value),
     train_types: [...document.querySelectorAll("#train-types input:checked")].map((item) => item.value),
@@ -1082,7 +1141,7 @@ async function submitPlan(event) {
     } else {
       if (job.dataset) {
         await refreshDatasetList(job.dataset, false);
-        restoreEndpointGroups(selection.originGroups, selection.destinationGroups);
+        restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
         renderResults(result);
       }
       setPlanStatus(`规划完成，共找到 ${result.count || 0} 条方案。`, "success");
@@ -1205,8 +1264,8 @@ function createJourneyCard(journey, index) {
     journey.destination_options,
     finalLeg && { station: finalLeg.destination, time: finalLeg.arrival },
   );
-  const originGroupLabel = journey.origin_group_label || "A1";
-  const destinationGroupLabel = journey.destination_group_label || "B1";
+  const originGroupLabel = journey.origin_group_label || "A";
+  const destinationGroupLabel = journey.destination_group_label || "B";
   const waypointNodesByLeg = new Map();
   (journey.waypoint_groups || []).forEach((group) => {
     const options = Array.isArray(group.options) ? group.options : [];
@@ -1217,6 +1276,7 @@ function createJourneyCard(journey, index) {
       nodes.push({
         ...option,
         groupLabel: group.label || "途径",
+        groupKind: ["origin", "destination"].includes(group.kind) ? group.kind : "waypoint",
         optionCount: options.length,
       });
       waypointNodesByLeg.set(legIndex, nodes);
@@ -1246,7 +1306,14 @@ function createJourneyCard(journey, index) {
     appendWaypointNodes(body, previousWaypoints.filter((option) => (
       !mergedWaypoints.includes(option)
     )));
-    appendTransferNode(body, previousLeg, leg, transferIndex, mergedWaypoints);
+    appendTransferNode(
+      body,
+      previousLeg,
+      leg,
+      transferIndex,
+      transferLegs.length,
+      mergedWaypoints,
+    );
   });
   appendWaypointNodes(body, waypointNodesByLeg.get(journey.legs.length - 1) || []);
 
@@ -1260,30 +1327,41 @@ function createJourneyCard(journey, index) {
 }
 
 function appendWaypointNodes(container, nodes) {
-  nodes.forEach((option) => appendEndpointNode(container, option, {
-    kind: "waypoint",
-    label: `${option.groupLabel} · ${option.optionCount > 1 ? "可选途径车站" : "途径车站"}`,
-    showLine: true,
-    lineLabel: option.at_leg_destination ? "" : option.train_no,
-  }));
+  nodes.forEach((option) => {
+    const groupKind = option.groupKind || "waypoint";
+    const role = groupKind === "origin"
+      ? "起点组车站"
+      : (groupKind === "destination" ? "终点组车站" : "途径车站");
+    appendEndpointNode(container, option, {
+      kind: groupKind,
+      label: `${option.groupLabel} · ${option.optionCount > 1 ? `可选${role}` : role}`,
+      showLine: true,
+      lineLabel: option.at_leg_destination ? "" : option.train_no,
+    });
+  });
 }
 
-function appendTransferNode(container, previousLeg, nextLeg, transferIndex, waypoints) {
-  const waypointLabels = [...new Set(waypoints.map((option) => (
-    `${option.groupLabel} · ${option.optionCount > 1 ? "可选途径车站" : "途径车站"}`
-  )))];
+function appendTransferNode(container, previousLeg, nextLeg, transferIndex, transferCount, waypoints) {
+  const waypointLabels = [...new Map(waypoints.map((option) => {
+    const kind = option.groupKind || "waypoint";
+    const role = kind === "origin"
+      ? "起点组车站"
+      : (kind === "destination" ? "终点组车站" : "途径车站");
+    const text = `${option.groupLabel} · ${option.optionCount > 1 ? `可选${role}` : role}`;
+    return [`${kind}:${text}`, { text, kind }];
+  })).values()];
   appendEndpointNode(container, {
     station: nextLeg.origin,
     time: previousLeg.arrival,
   }, {
     kind: "transfer",
-    label: `T${transferIndex + 1} · 换乘车站`,
-    extraLabels: waypointLabels.map((text) => ({ text, kind: "waypoint" })),
+    label: `${transferCount === 1 ? "T" : `T${transferIndex + 1}`} · 换乘车站`,
+    extraLabels: waypointLabels,
     showLine: true,
     lineLabel: nextLeg.train_no,
     departureTime: nextLeg.departure,
     waitLeg: nextLeg,
-    isWaypoint: waypointLabels.length > 0,
+    secondaryKinds: waypointLabels.map((item) => item.kind),
   });
 }
 
@@ -1306,12 +1384,13 @@ function appendEndpointNode(
     extraLabels = [],
     departureTime = "",
     waitLeg = null,
-    isWaypoint = false,
+    secondaryKinds = [],
   },
 ) {
+  const nodeKinds = [...new Set([kind, ...secondaryKinds])];
   const row = element(
     "div",
-    `leg endpoint-node ${kind}-node${isWaypoint ? " waypoint-node" : ""}`,
+    `leg endpoint-node ${nodeKinds.map((item) => `${item}-node`).join(" ")}`,
   );
   const nodeTime = element("time", "leg-time endpoint-node-time");
   nodeTime.dateTime = option.time;
@@ -1421,9 +1500,6 @@ function formatCollectionTime(value) {
   }).format(parsed);
 }
 
-$("#origin-search").addEventListener("input", () => scheduleStationRender("origin"));
-$("#destination-search").addEventListener("input", () => scheduleStationRender("destination"));
-$("#add-origin-group").addEventListener("click", () => addRouteGroup("origin"));
 $("#via-search").addEventListener("input", () => scheduleStationRender("via"));
 $("#max-transfers").addEventListener("change", updateTransferControls);
 $("#reset-button").addEventListener("click", resetForm);

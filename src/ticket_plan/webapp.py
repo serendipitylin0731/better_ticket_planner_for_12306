@@ -16,7 +16,7 @@ import threading
 import time as time_module
 import uuid
 import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +27,14 @@ from urllib.parse import parse_qs, urlparse
 from pypinyin import Style, lazy_pinyin
 
 from .gtfs import download_latest, timetable_from_archive
-from .models import Journey, Query, Stop, TrainService, normalized_station_set
+from .models import (
+    Journey,
+    Query,
+    Stop,
+    TrainService,
+    merge_train_numbers,
+    normalized_station_set,
+)
 from .planner import JourneyPlanner
 from .providers import JsonTimetableProvider, TimetableDataError, timetable_document
 from .rail12306 import (
@@ -100,6 +107,59 @@ def _assert_disjoint_route_groups(
         if overlap:
             raise WebInputError("同一车站不能同时属于多个有序车站组（overlap）")
         seen.update(group)
+
+
+def _request_route_groups(
+    payload: Mapping[str, object],
+    *,
+    max_stations: int,
+) -> tuple[
+    tuple[tuple[str, ...], ...],
+    tuple[tuple[str, ...], ...],
+    tuple[tuple[str, ...], ...],
+    tuple[tuple[str, ...], ...],
+]:
+    """Parse A/P/B groups while retaining compatibility with legacy A/B groups."""
+
+    origin_groups = _selector_groups(
+        payload, "origin_groups", "origins", "A", max_stations=max_stations
+    )
+    destination_groups = _selector_groups(
+        payload, "destination_groups", "destinations", "B", max_stations=max_stations
+    )
+    waypoint_groups: tuple[tuple[str, ...], ...] = ()
+    if "waypoint_groups" in payload:
+        raw_waypoints = payload.get("waypoint_groups")
+        if not isinstance(raw_waypoints, list) or len(raw_waypoints) > 8:
+            raise WebInputError("P途径车站格式无效或组数超过限制")
+        parsed: list[tuple[str, ...]] = []
+        for index, items in enumerate(raw_waypoints, start=1):
+            if not isinstance(items, list):
+                raise WebInputError(f"P{index}格式无效")
+            values = tuple(
+                dict.fromkeys(
+                    str(item).strip()
+                    for item in items
+                    if isinstance(item, str) and item.strip()
+                )
+            )
+            if not values:
+                raise WebInputError(f"请至少选择一个P{index}途径车站")
+            if len(values) > max_stations or any(len(value) > 30 for value in values):
+                raise WebInputError(f"P{index}车站数量或名称长度超过限制")
+            parsed.append(values)
+        waypoint_groups = tuple(parsed)
+        route_groups = (*origin_groups, *waypoint_groups, *destination_groups)
+    else:
+        route_groups = (*origin_groups, *destination_groups)
+    _assert_disjoint_route_groups(route_groups, ())
+    return origin_groups, waypoint_groups, destination_groups, route_groups
+
+
+def _flatten_station_groups(
+    groups: Sequence[Sequence[str]],
+) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(station for group in groups for station in group))
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,6 +301,11 @@ class LiveDataService:
         self._transfer_planning_date: date | None = None
         self._last_static_service_ranks: dict[str, int] = {}
         self._last_static_service_numbers: set[str] = set()
+        self._last_static_alias_groups: dict[str, str] = {}
+        self._last_static_journey_specs: tuple[
+            tuple[int, str, str, str], ...
+        ] = ()
+        self._last_static_train_combinations: tuple[tuple[str, ...], ...] = ()
         self._client = Rail12306Client(
             CachedHttpClient(
                 self.data_dir / ".cache" / "12306",
@@ -335,16 +400,11 @@ class LiveDataService:
             raise WebInputError(
                 f"乘车日期必须在 {first_date.isoformat()} 至 {last_date.isoformat()} 之间"
             )
-        origin_groups = _selector_groups(
-            payload, "origin_groups", "origins", "A", max_stations=4
+        origin_groups, waypoint_groups, destination_groups, route_groups = (
+            _request_route_groups(payload, max_stations=4)
         )
-        destination_groups = _selector_groups(
-            payload, "destination_groups", "destinations", "B", max_stations=4
-        )
-        _assert_disjoint_route_groups(origin_groups, destination_groups)
-        route_groups = (*origin_groups, *destination_groups)
-        origins = origin_groups[0]
-        destinations = destination_groups[-1]
+        origins = _flatten_station_groups(origin_groups)
+        destinations = _flatten_station_groups(destination_groups)
         vias = self._selector_list(payload.get("vias", []), "换乘枢纽", required=False)
         max_transfers = _integer(payload.get("max_transfers"), "换乘次数", 0)
         if not 0 <= max_transfers <= 3:
@@ -368,7 +428,10 @@ class LiveDataService:
                     destinations,
                 )
             self._last_static_service_numbers = set()
+            self._last_static_alias_groups = {}
             self._last_static_service_ranks = {}
+            self._last_static_journey_specs = ()
+            self._last_static_train_combinations = ()
             exact_service_ranks = self._static_service_priority(
                 payload, origins, destinations, max_transfers=max_transfers
             )
@@ -378,7 +441,7 @@ class LiveDataService:
                 tuple(
                     dict.fromkeys(
                         station
-                        for group in route_groups[1:-1]
+                        for group in waypoint_groups
                         for station in group
                     )
                 )
@@ -391,44 +454,101 @@ class LiveDataService:
             query_vias = self._select_best_transfer_vias(
                 candidate_vias,
                 via_station_ranks,
+                required=vias,
             )
-            provider_specs = (
-                [(origins, destinations, (via,)) for via in query_vias]
+            endpoint_pairs = [
+                (origin_group, destination_group)
+                for origin_group in origin_groups
+                for destination_group in destination_groups
+            ]
+            static_provider_specs = [
+                (
+                    travel_date + timedelta(days=day_offset),
+                    (origin,),
+                    (destination,),
+                    (),
+                    (train_no,),
+                )
+                for day_offset, origin, destination, train_no
+                in self._last_static_journey_specs
+            ]
+            fallback_provider_specs = (
+                [
+                    (travel_date, origin_group, destination_group, (via,), ())
+                    for via in query_vias
+                    for origin_group, destination_group in endpoint_pairs
+                ]
                 if query_vias
-                else [(origins, destinations, ())]
+                else [
+                    (travel_date, origin_group, destination_group, (), ())
+                    for origin_group, destination_group in endpoint_pairs
+                ]
             )
-            provider_specs = list(dict.fromkeys(provider_specs))
+            provider_specs = list(
+                dict.fromkeys((*static_provider_specs, *fallback_provider_specs))
+            )
             providers: list[Rail12306Provider] = []
             service_map: dict[tuple[date, str], TrainService] = {}
             metadata_items = []
-            for provider_origins, provider_destinations, via_query in provider_specs:
+
+            def store_service(
+                service: TrainService, *, publish_progress: bool
+            ) -> None:
+                expanded_number = merge_train_numbers(
+                    service.train_no,
+                    *(
+                        self._last_static_alias_groups.get(alias, alias)
+                        for alias in service.train_no.split("/")
+                    ),
+                )
+                if expanded_number != service.train_no:
+                    service = replace(service, train_no=expanded_number)
+                existing = service_map.get(service.service_key)
+                if existing is not None:
+                    combined_number = merge_train_numbers(
+                        existing.train_no, service.train_no
+                    )
+                    preferred = (
+                        service if len(service.stops) > len(existing.stops) else existing
+                    )
+                    service = replace(preferred, train_no=combined_number)
+                    if service == existing:
+                        return
+                service_map[service.service_key] = service
+                if publish_progress and progress_callback is not None:
+                    progress_callback(tuple(service_map.values()))
+
+            for (
+                provider_date,
+                provider_origins,
+                provider_destinations,
+                via_query,
+                allowed_services,
+            ) in provider_specs:
                 if stop_requested():
                     break
                 def publish(service: TrainService) -> None:
-                    if service.service_key in service_map:
-                        return
-                    service_map[service.service_key] = service
-                    if progress_callback is not None:
-                        progress_callback(tuple(service_map.values()))
+                    store_service(service, publish_progress=True)
 
                 provider = Rail12306Provider(
                     self._client,
-                    travel_date=travel_date,
+                    travel_date=provider_date,
                     origins=provider_origins,
                     destinations=provider_destinations,
                     via_stations=via_query,
                     max_pairs=LIVE_MAX_PAIRS,
-                    include_next_day=True,
+                    include_next_day=not allowed_services,
                     exact_endpoints=True,
                     exact_vias=bool(via_query),
                     service_priority=self._last_static_service_ranks,
                     known_service_numbers=self._last_static_service_numbers,
+                    allowed_service_numbers=allowed_services,
                     on_service=publish,
                     should_stop=stop_requested,
                     should_prioritize_unseen=prioritize_unseen,
                 )
                 for service in provider.load():
-                    service_map.setdefault(service.service_key, service)
+                    store_service(service, publish_progress=False)
                 providers.append(provider)
                 metadata_items.append(provider.metadata)
             services = tuple(
@@ -467,12 +587,6 @@ class LiveDataService:
             raise WebInputError(
                 "12306 返回了有效响应，但没有找到符合所选车站条件的车次"
             )
-        resolved_route_groups = (
-            resolved_origins,
-            *route_groups[1:-1],
-            resolved_destinations,
-        )
-
         groups: dict[str, list[str]] = {}
         for provider in providers:
             for name, stations in provider.resolved_groups.items():
@@ -492,19 +606,35 @@ class LiveDataService:
             "expired_snapshot_files": expired_snapshot_files,
             "origin_stations": list(resolved_origins),
             "destination_stations": list(resolved_destinations),
-            "origin_station_groups": [list(group) for group in resolved_route_groups[:len(origin_groups)]],
-            "destination_station_groups": [list(group) for group in resolved_route_groups[len(origin_groups):]],
+            "origin_station_groups": [list(group) for group in origin_groups],
+            "waypoint_station_groups": [
+                list(group)
+                for group in waypoint_groups
+            ],
+            "destination_station_groups": [
+                list(group)
+                for group in destination_groups
+            ],
             "via_stations": list(resolved_vias),
             "auto_via_stations": list(auto_vias),
             "selected_via_stations": list(vias),
             "required_via_stations": list(required_vias),
             "candidate_via_stations": list(candidate_vias),
             "queried_via_stations": list(query_vias),
+            "static_train_combinations": [
+                list(numbers) for numbers in self._last_static_train_combinations
+            ],
             "station_groups": groups,
             "notice": "查询结果仅供参考，准确信息以铁路车站公告为准。",
         }
         identity = json.dumps(
-            [travel_date.isoformat(), origin_groups, destination_groups, query_vias],
+            [
+                travel_date.isoformat(),
+                origin_groups,
+                waypoint_groups,
+                destination_groups,
+                query_vias,
+            ],
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -519,8 +649,15 @@ class LiveDataService:
             "service_count": len(services),
             "origins": list(resolved_origins),
             "destinations": list(resolved_destinations),
-            "origin_groups": [list(group) for group in resolved_route_groups[:len(origin_groups)]],
-            "destination_groups": [list(group) for group in resolved_route_groups[len(origin_groups):]],
+            "origin_groups": [list(group) for group in origin_groups],
+            "waypoint_groups": [
+                list(group)
+                for group in waypoint_groups
+            ],
+            "destination_groups": [
+                list(group)
+                for group in destination_groups
+            ],
             "vias": list(resolved_vias),
             "metadata": source_metadata,
         }
@@ -540,16 +677,11 @@ class LiveDataService:
             raise WebInputError(
                 f"乘车日期必须在 {first_date.isoformat()} 至 {last_date.isoformat()} 之间"
             )
-        origin_groups = _selector_groups(
-            payload, "origin_groups", "origins", "A", max_stations=4
+        origin_groups, waypoint_groups, destination_groups, route_groups = (
+            _request_route_groups(payload, max_stations=4)
         )
-        destination_groups = _selector_groups(
-            payload, "destination_groups", "destinations", "B", max_stations=4
-        )
-        _assert_disjoint_route_groups(origin_groups, destination_groups)
-        route_groups = (*origin_groups, *destination_groups)
-        origins = origin_groups[0]
-        destinations = destination_groups[-1]
+        origins = _flatten_station_groups(origin_groups)
+        destinations = _flatten_station_groups(destination_groups)
         vias = self._selector_list(
             payload.get("vias", []), "换乘枢纽", required=False
         )
@@ -564,6 +696,8 @@ class LiveDataService:
         auto_vias: tuple[str, ...] = ()
         via_station_ranks: dict[str, int] = {}
         snapshot: DatasetSnapshot | None = None
+        static_pair_count = 0
+        static_service_count = 0
         with self._lock:
             if max_transfers:
                 auto_vias, via_station_ranks = self._analyze_transfer_vias(
@@ -575,7 +709,7 @@ class LiveDataService:
                 tuple(
                     dict.fromkeys(
                         station
-                        for group in route_groups[1:-1]
+                        for group in waypoint_groups
                         for station in group
                     )
                 )
@@ -588,6 +722,7 @@ class LiveDataService:
             query_vias = self._select_best_transfer_vias(
                 candidate_vias,
                 via_station_ranks,
+                required=vias,
             )
             try:
                 snapshot = self._static_repository.load(
@@ -595,13 +730,35 @@ class LiveDataService:
                 )
             except (OSError, ValueError, TimetableDataError):
                 snapshot = None
+            self._last_static_journey_specs = ()
+            self._last_static_train_combinations = ()
+            self._static_service_priority(
+                payload,
+                origins,
+                destinations,
+                max_transfers=max_transfers,
+            )
+            static_pair_count = len(
+                {
+                    (day_offset, origin, destination)
+                    for day_offset, origin, destination, _
+                    in self._last_static_journey_specs
+                }
+            )
+            static_service_count = len(self._last_static_journey_specs)
 
-        pair_requests, stop_requests = self._estimate_live_request_counts(
-            snapshot.services if snapshot is not None else (),
-            origins,
-            destinations,
-            query_vias,
-        )
+        pair_requests = static_pair_count
+        stop_requests = static_service_count
+        for origin_group in origin_groups:
+            for destination_group in destination_groups:
+                pair_count, stop_count = self._estimate_live_request_counts(
+                    snapshot.services if snapshot is not None else (),
+                    origin_group,
+                    destination_group,
+                    query_vias,
+                )
+                pair_requests += pair_count
+                stop_requests += stop_count
         estimated_seconds = max(
             1,
             math.ceil(
@@ -615,6 +772,9 @@ class LiveDataService:
             "stop_request_count": stop_requests,
             "candidate_via_stations": list(candidate_vias),
             "queried_via_stations": list(query_vias),
+            "static_train_combination_count": len(
+                self._last_static_train_combinations
+            ),
             "static_estimate_available": snapshot is not None,
         }
 
@@ -638,11 +798,6 @@ class LiveDataService:
         """Return automatic hubs and static journey ranks for merged candidates."""
 
         self._last_static_service_ranks = {}
-        pair_count_with_one_via = (
-            len(origins) * len(destinations) + len(origins) + len(destinations)
-        )
-        if pair_count_with_one_via > LIVE_MAX_PAIRS:
-            return (), {}
         try:
             snapshot = self._static_repository.load("community-gtfs-latest.json")
         except (OSError, ValueError, TimetableDataError):
@@ -661,10 +816,34 @@ class LiveDataService:
             return (), {}
 
         station_set = set(snapshot.stations)
-        available_origins = frozenset(origins) & station_set
-        available_destinations = frozenset(destinations) & station_set
-        if not available_origins or not available_destinations:
+        if "origin_groups" in payload or "origins" in payload:
+            origin_groups, waypoint_groups, destination_groups, _ = (
+                _request_route_groups(payload, max_stations=4)
+            )
+        else:
+            origin_groups = (origins,)
+            waypoint_groups = ()
+            destination_groups = (destinations,)
+        available_origin_groups = tuple(
+            frozenset(group) & station_set for group in origin_groups
+        )
+        available_waypoint_groups = tuple(
+            frozenset(group) & station_set for group in waypoint_groups
+        )
+        available_destination_groups = tuple(
+            frozenset(group) & station_set for group in destination_groups
+        )
+        if any(
+            not group
+            for group in (
+                *available_origin_groups,
+                *available_waypoint_groups,
+                *available_destination_groups,
+            )
+        ):
             return (), {}
+        available_origins = frozenset().union(*available_origin_groups)
+        available_destinations = frozenset().union(*available_destination_groups)
         raw_types = payload.get("train_types", [])
         if not isinstance(raw_types, list):
             raise WebInputError("车型筛选格式无效")
@@ -676,6 +855,9 @@ class LiveDataService:
                 travel_date=planning_date,
                 origins=available_origins,
                 destinations=available_destinations,
+                required_station_groups=available_waypoint_groups,
+                origin_station_groups=available_origin_groups,
+                destination_station_groups=available_destination_groups,
                 departure_start=_clock_boundary(
                     payload.get("departure_start"), planning_date
                 ),
@@ -734,22 +916,26 @@ class LiveDataService:
             for service in snapshot.services
             for number in (service.train_no, *service.train_no.split("/"))
         }
+        self._last_static_alias_groups = self._static_alias_groups(snapshot.services)
         station_set = set(snapshot.stations)
-        origin_groups = _selector_groups(
-            payload, "origin_groups", "origins", "A", max_stations=4
+        origin_groups, waypoint_groups, destination_groups, route_groups = (
+            _request_route_groups(payload, max_stations=4)
         )
-        destination_groups = _selector_groups(
-            payload, "destination_groups", "destinations", "B", max_stations=4
+        available_origin_groups = tuple(
+            frozenset(group) & station_set for group in origin_groups
         )
-        route_groups = (*origin_groups, *destination_groups)
-        available_route_groups = tuple(
-            (frozenset(group) & station_set) or frozenset(group)
-            for group in route_groups
+        available_waypoint_groups = tuple(
+            frozenset(group) & station_set for group in waypoint_groups
         )
-        available_origins = available_route_groups[0]
-        available_destinations = available_route_groups[-1]
-        if not available_origins or not available_destinations:
+        available_destination_groups = tuple(
+            frozenset(group) & station_set for group in destination_groups
+        )
+        if any(not group for group in (*available_origin_groups, *available_destination_groups)):
             return {}
+        if any(not group for group in available_waypoint_groups):
+            return {}
+        available_origins = frozenset().union(*available_origin_groups)
+        available_destinations = frozenset().union(*available_destination_groups)
         raw_types = payload.get("train_types", [])
         if not isinstance(raw_types, list):
             return {}
@@ -759,7 +945,9 @@ class LiveDataService:
                 travel_date=planning_date,
                 origins=available_origins,
                 destinations=available_destinations,
-                required_station_groups=available_route_groups[1:-1],
+                required_station_groups=available_waypoint_groups,
+                origin_station_groups=available_origin_groups,
+                destination_station_groups=available_destination_groups,
                 departure_start=_clock_boundary(payload.get("departure_start"), planning_date),
                 departure_end=_clock_boundary(payload.get("departure_end"), planning_date),
                 max_transfers=max_transfers,
@@ -772,9 +960,38 @@ class LiveDataService:
             )
         except ValueError:
             return {}
-        return self._service_ranks(
-            sorted(JourneyPlanner(snapshot.services).plan(query), key=Journey.rank_key)
+        journeys = sorted(
+            JourneyPlanner(snapshot.services).plan(query), key=Journey.rank_key
         )
+        self._last_static_journey_specs = self._journey_query_specs(
+            journeys, planning_date
+        )
+        self._last_static_train_combinations = tuple(
+            dict.fromkeys(journey.train_numbers for journey in journeys)
+        )
+        return self._service_ranks(journeys)
+
+    @staticmethod
+    def _journey_query_specs(
+        journeys: Sequence[Journey],
+        planning_date: date,
+    ) -> tuple[tuple[int, str, str, str], ...]:
+        specs: list[tuple[int, str, str, str]] = []
+        seen_services: set[tuple[int, str]] = set()
+        for journey in journeys:
+            for leg in journey.legs:
+                day_offset = max(0, (leg.service_date - planning_date).days)
+                service_key = (day_offset, leg.service_id or leg.train_no)
+                spec = (
+                    day_offset,
+                    leg.origin,
+                    leg.destination,
+                    leg.train_no,
+                )
+                if service_key not in seen_services:
+                    seen_services.add(service_key)
+                    specs.append(spec)
+        return tuple(specs)
 
     @staticmethod
     def _service_ranks(journeys: Sequence[Journey]) -> dict[str, int]:
@@ -784,6 +1001,26 @@ class LiveDataService:
                 for train_no in (leg.train_no, *leg.train_no.split("/")):
                     ranks.setdefault(train_no, journey_rank)
         return ranks
+
+    @staticmethod
+    def _static_alias_groups(
+        services: Sequence[TrainService],
+    ) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for service in services:
+            aliases = tuple(
+                dict.fromkeys(
+                    alias.strip()
+                    for alias in service.train_no.split("/")
+                    if alias.strip()
+                )
+            )
+            if len(aliases) < 2:
+                continue
+            combined = merge_train_numbers(service.train_no)
+            for alias in aliases:
+                result.setdefault(alias, combined)
+        return result
 
     @staticmethod
     def _journey_candidate_stations(
@@ -829,19 +1066,36 @@ class LiveDataService:
     def _select_best_transfer_vias(
         candidates: Sequence[str],
         station_ranks: Mapping[str, int],
+        *,
+        required: Sequence[str] = (),
     ) -> tuple[str, ...]:
-        """Rank a stable merged candidate set and cap live hub queries at five."""
+        """Reserve manual hubs, then fill and rank at most five live candidates."""
 
-        unique = tuple(dict.fromkeys(candidates))
-        ranked = sorted(
-            enumerate(unique),
-            key=lambda item: (
-                station_ranks.get(item[1], len(station_ranks) + len(unique)),
-                item[0],
+        unique = tuple(dict.fromkeys((*candidates, *required)))
+        required_candidates = tuple(dict.fromkeys(required))[:LIVE_MAX_VIA_STATIONS]
+        required_set = set(required_candidates)
+
+        def rank_key(item: tuple[int, str]) -> tuple[int, int, int]:
+            index, station = item
+            if station in station_ranks:
+                return 0, station_ranks[station], index
+            return 1, 0, index
+
+        ranked_required = [
+            station
+            for _, station in sorted(enumerate(required_candidates), key=rank_key)
+        ]
+        ranked_remaining = sorted(
+            (
+                (index, station)
+                for index, station in enumerate(unique)
+                if station not in required_set
             ),
+            key=rank_key,
         )
+        remaining_slots = LIVE_MAX_VIA_STATIONS - len(ranked_required)
         return tuple(
-            station for _, station in ranked[:LIVE_MAX_VIA_STATIONS]
+            (*ranked_required, *(station for _, station in ranked_remaining[:remaining_slots]))
         )
 
     @staticmethod
@@ -1155,10 +1409,9 @@ def _journey_payload(
     journey: Journey,
     *,
     services: Sequence[TrainService] = (),
-    required_groups: Sequence[frozenset[str]] = (),
-    required_labels: Sequence[str] = (),
-    origin_label: str = "A1",
-    destination_label: str = "B1",
+    origin_groups: Sequence[frozenset[str]] = (),
+    waypoint_groups: Sequence[frozenset[str]] = (),
+    destination_groups: Sequence[frozenset[str]] = (),
 ) -> dict[str, object]:
     legs: list[dict[str, object]] = []
     previous_arrival: datetime | None = None
@@ -1180,6 +1433,43 @@ def _journey_payload(
             }
         )
         previous_arrival = leg.arrival
+    origin_group_index = next(
+        (
+            index
+            for index, group in enumerate(origin_groups)
+            if journey.legs[0].origin in group
+        ),
+        0,
+    )
+    destination_group_index = next(
+        (
+            index
+            for index, group in enumerate(destination_groups)
+            if journey.legs[-1].destination in group
+        ),
+        max(0, len(destination_groups) - 1),
+    )
+    origin_label = (
+        "A" if len(origin_groups) <= 1 else f"A{origin_group_index + 1}"
+    )
+    destination_label = (
+        "B" if len(destination_groups) <= 1 else f"B{destination_group_index + 1}"
+    )
+    display_groups: list[tuple[frozenset[str], str, str]] = []
+    for index, group in enumerate(origin_groups):
+        if index != origin_group_index:
+            display_groups.append(
+                (group, "A" if len(origin_groups) == 1 else f"A{index + 1}", "origin")
+            )
+    for index, group in enumerate(waypoint_groups):
+        display_groups.append(
+            (group, "P" if len(waypoint_groups) == 1 else f"P{index + 1}", "waypoint")
+        )
+    for index, group in enumerate(destination_groups):
+        if index != destination_group_index:
+            display_groups.append(
+                (group, "B" if len(destination_groups) == 1 else f"B{index + 1}", "destination")
+            )
     return {
         "departure": journey.departure.isoformat(timespec="minutes"),
         "arrival": journey.arrival.isoformat(timespec="minutes"),
@@ -1198,8 +1488,7 @@ def _journey_payload(
         "waypoint_groups": _journey_waypoint_groups(
             journey,
             services,
-            required_groups,
-            required_labels,
+            display_groups,
         ),
         "legs": legs,
     }
@@ -1208,8 +1497,7 @@ def _journey_payload(
 def _journey_waypoint_groups(
     journey: Journey,
     services: Sequence[TrainService],
-    groups: Sequence[frozenset[str]],
-    labels: Sequence[str],
+    groups: Sequence[tuple[frozenset[str], str, str]],
 ) -> list[dict[str, object]]:
     if not groups:
         return []
@@ -1249,42 +1537,17 @@ def _journey_waypoint_groups(
             if stop.station == leg.destination and stop.arrival == leg.arrival:
                 break
 
-    candidates = [
-        [event for event in events if str(event["station"]) in group]
-        for group in groups
-    ]
-    reachable: list[list[dict[str, object]]] = []
-    prior_positions = {-1}
-    for options in candidates:
-        current = [
-            option
-            for option in options
-            if any(position < int(option["sequence"]) for position in prior_positions)
-        ]
-        if not current:
-            return []
-        reachable.append(current)
-        prior_positions = {int(option["sequence"]) for option in current}
-
-    viable = list(reachable[-1])
-    selected: list[list[dict[str, object]]] = [viable]
-    for options in reversed(reachable[:-1]):
-        viable = [
-            option
-            for option in options
-            if any(
-                int(option["sequence"]) < int(following["sequence"])
-                for following in viable
-            )
-        ]
-        selected.append(viable)
-    selected.reverse()
-
     result: list[dict[str, object]] = []
-    for index, options in enumerate(selected):
+    for group, label, kind in groups:
+        options = [
+            event for event in events if str(event["station"]) in group
+        ]
+        if not options:
+            continue
         result.append(
             {
-                "label": labels[index] if index < len(labels) else f"途径{index + 1}",
+                "label": label,
+                "kind": kind,
                 "options": [
                     {
                         "station": str(option["station"]),
@@ -1316,7 +1579,14 @@ def _services_for_travel_date(
             )
             for stop in service.stops
         )
-        rebased.append(TrainService(service.train_no, travel_date, stops))
+        rebased.append(
+            TrainService(
+                service.train_no,
+                travel_date,
+                stops,
+                service_id=service.service_id,
+            )
+        )
     return tuple(rebased)
 
 
@@ -1537,29 +1807,45 @@ class PlanningService:
             travel_date = date.fromisoformat(str(payload.get("date", "")))
         except ValueError as exc:
             raise WebInputError("请选择有效日期") from exc
-        origin_groups = _selector_groups(
-            payload, "origin_groups", "origins", "A", max_stations=8
+        origin_groups, waypoint_groups, destination_groups, route_groups = (
+            _request_route_groups(payload, max_stations=8)
         )
-        destination_groups = _selector_groups(
-            payload, "destination_groups", "destinations", "B", max_stations=8
-        )
-        _assert_disjoint_route_groups(origin_groups, destination_groups)
-        route_groups = (*origin_groups, *destination_groups)
         snapshot_stations = set(snapshot.stations)
-        available_route_groups = tuple(
-            (frozenset(group) & snapshot_stations) or frozenset(group)
-            for group in route_groups
+        available_origin_groups = tuple(
+            frozenset(group) & snapshot_stations for group in origin_groups
         )
-        if not (frozenset(route_groups[0]) & snapshot_stations):
+        available_waypoint_groups = tuple(
+            frozenset(group) & snapshot_stations for group in waypoint_groups
+        )
+        available_destination_groups = tuple(
+            frozenset(group) & snapshot_stations for group in destination_groups
+        )
+        if not any(available_origin_groups):
             if allow_missing:
                 return {"count": 0, "journeys": [], "metadata": dict(snapshot.metadata)}
             raise WebInputError("当前数据中没有可用的已选出发站")
-        if not (frozenset(route_groups[-1]) & snapshot_stations):
+        if not any(available_destination_groups):
             if allow_missing:
                 return {"count": 0, "journeys": [], "metadata": dict(snapshot.metadata)}
             raise WebInputError("当前数据中没有可用的已选到达站")
-        available_origins = available_route_groups[0]
-        available_destinations = available_route_groups[-1]
+        if any(
+            not group
+            for group in (
+                *available_origin_groups,
+                *available_waypoint_groups,
+                *available_destination_groups,
+            )
+        ):
+            return {
+                "count": 0,
+                "journeys": [],
+                "origin_groups": [list(group) for group in available_origin_groups],
+                "waypoint_groups": [list(group) for group in available_waypoint_groups],
+                "destination_groups": [list(group) for group in available_destination_groups],
+                "metadata": dict(snapshot.metadata),
+            }
+        available_origins = frozenset().union(*available_origin_groups)
+        available_destinations = frozenset().union(*available_destination_groups)
         raw_types = payload.get("train_types", [])
         if not isinstance(raw_types, list):
             raise WebInputError("车型筛选格式无效")
@@ -1571,7 +1857,9 @@ class PlanningService:
                 travel_date=travel_date,
                 origins=available_origins,
                 destinations=available_destinations,
-                required_station_groups=available_route_groups[1:-1],
+                required_station_groups=available_waypoint_groups,
+                origin_station_groups=available_origin_groups,
+                destination_station_groups=available_destination_groups,
                 departure_start=_clock_boundary(payload.get("departure_start"), travel_date),
                 departure_end=_clock_boundary(payload.get("departure_end"), travel_date),
                 arrival_start=_date_time(payload.get("arrival_start")),
@@ -1590,32 +1878,28 @@ class PlanningService:
             raise WebInputError(str(exc)) from exc
         services = _services_for_travel_date(snapshot, travel_date)
         journeys = JourneyPlanner(services).plan(query)
-        route_labels = (
-            *(f"A{index + 1}" for index in range(len(origin_groups))),
-            *(f"B{index + 1}" for index in range(len(destination_groups))),
-        )
         return {
             "count": len(journeys),
             "journeys": [
                 _journey_payload(
                     journey,
                     services=services,
-                    required_groups=available_route_groups[1:-1],
-                    required_labels=route_labels[1:-1],
-                    origin_label=route_labels[0],
-                    destination_label=route_labels[-1],
+                    origin_groups=available_origin_groups,
+                    waypoint_groups=available_waypoint_groups,
+                    destination_groups=available_destination_groups,
                 )
                 for journey in journeys
             ],
-            "origin_groups": [list(group) for group in available_route_groups[:len(origin_groups)]],
-            "destination_groups": [list(group) for group in available_route_groups[len(origin_groups):]],
+            "origin_groups": [list(group) for group in available_origin_groups],
+            "waypoint_groups": [list(group) for group in available_waypoint_groups],
+            "destination_groups": [list(group) for group in available_destination_groups],
             "metadata": dict(snapshot.metadata),
         }
 
 
 def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "TicketPlanLocal/0.9.4"
+        server_version = "TicketPlanLocal/0.12.1"
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)

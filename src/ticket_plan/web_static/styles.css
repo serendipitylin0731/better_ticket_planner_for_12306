@@ -120,8 +120,15 @@ select:hover, input:hover { border-color: #c9c4bb; }
 .group-add-button, .group-remove-button { margin-left: auto; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; color: var(--blue-dark); background: transparent; font-size: 9px; font-weight: 800; }
 .group-add-button:hover, .group-remove-button:hover { border-color: var(--blue); background: rgba(49, 92, 244, .08); }
 .group-remove-button { color: var(--muted); }
+.station-fieldset legend .group-remove-button + .group-add-button,
+.station-fieldset legend .group-add-button + .group-remove-button { margin-left: 0; }
+.phase-order-note { margin: 10px 0 0 34px; color: var(--muted); font-size: 9px; }
+.phase-order-note + .route-link { margin-top: 4px; }
+.route-link + .phase-order-note { margin-top: 0; margin-bottom: 10px; }
+.phase-order-note + .station-fieldset { margin-top: 0; }
 .route-index { width: 25px; height: 25px; display: inline-grid; place-items: center; color: #fff; background: var(--blue); border-radius: 8px; font-size: 11px; }
 .route-index.destination { background: var(--coral); }
+.route-index.waypoint { background: var(--gold); }
 .station-search-wrap { position: relative; }
 .station-search { width: 100%; height: 43px; border: 1px solid var(--line); border-radius: 12px; padding: 0 72px 0 13px; background: #fff; cursor: text; }
 .selection-count { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 10px; }
@@ -135,9 +142,11 @@ select:hover, input:hover { border-color: #c9c4bb; }
 .station-empty { grid-column: 1 / -1; margin: 16px 0; color: var(--muted); text-align: center; font-size: 10px; }
 .station-overflow { grid-column: 1 / -1; margin: 8px 2px 2px; padding: 9px 10px; border-radius: 9px; background: #f4f1eb; color: var(--muted); text-align: center; font-size: 10px; }
 .station-option[hidden] { display: none; }
-.route-link { width: 25px; height: 40px; margin: 13px 0 10px; position: relative; }
+.route-link { width: 100%; height: 46px; margin: 10px 0 8px; position: relative; }
 .route-link::before { content: ""; position: absolute; top: 1px; bottom: 9px; left: 11px; width: 3px; border-radius: 3px; background: linear-gradient(180deg, var(--blue), var(--coral)); }
-.route-link span { position: absolute; left: 6px; bottom: 6px; width: 13px; height: 13px; border-right: 3px solid var(--coral); border-bottom: 3px solid var(--coral); border-radius: 1px; transform: rotate(45deg); }
+.route-link > span { position: absolute; left: 6px; bottom: 6px; width: 13px; height: 13px; border-right: 3px solid var(--coral); border-bottom: 3px solid var(--coral); border-radius: 1px; transform: rotate(45deg); }
+.route-add-waypoint { position: absolute; left: 34px; top: 8px; width: auto; border: 1px solid rgba(49, 92, 244, .25); border-radius: 999px; padding: 6px 10px; background: #fff; color: var(--blue-dark); font-size: 9px; font-weight: 800; }
+.route-add-waypoint:hover { border-color: var(--blue); background: rgba(49, 92, 244, .06); }
 .route-link + .station-fieldset { margin-top: 0; }
 .route-link + .station-group-list .station-fieldset:first-child { margin-top: 0; }
 .route-selectors { padding-bottom: 26px; margin-bottom: 26px; border-bottom: 1px solid var(--line); }
@@ -245,6 +254,8 @@ select:hover, input:hover { border-color: #c9c4bb; }
 .waypoint-node .track-dot { --node-color: var(--gold); }
 .transfer-node .track-dot { --node-color: var(--transfer-green); }
 .transfer-node.waypoint-node .track-dot { --node-color: linear-gradient(90deg, var(--transfer-green) 0 50%, var(--gold) 50%); }
+.transfer-node.origin-node .track-dot { --node-color: linear-gradient(90deg, var(--transfer-green) 0 50%, var(--blue) 50%); }
+.transfer-node.destination-node .track-dot { --node-color: linear-gradient(90deg, var(--transfer-green) 0 50%, var(--coral) 50%); }
 .destination-node:last-child .leg-copy { padding-bottom: 0; }
 .arrival-label { margin-top: 5px; color: var(--muted); font-size: 10px; }
 .node-labels { display: flex; flex-wrap: wrap; gap: 4px 8px; }
@@ -305,6 +316,8 @@ footer { width: min(1440px, calc(100% - 44px)); margin: 0 auto; padding: 28px 0 
   .plan-status.success { color: #9adbc1; }
   .route-index { background: #405fc2; }
   .route-index.destination { background: #bd604a; }
+  .route-index.waypoint { background: #c18a32; }
+  .route-add-waypoint { border-color: #405270; background: #17253a; color: #b8c8ff; }
   .result-count { color: #a8e4d2; }
   .notice { color: #f5ca9e; background: #3b3029; border-color: #735640; }
   .notice.error { color: #ffb4aa; background: #3c292c; border-color: #855056; }
@@ -318,6 +331,8 @@ footer { width: min(1440px, calc(100% - 44px)); margin: 0 auto; padding: 28px 0 
   .waypoint-label { color: #f2c477; }
   .transfer-node .track-dot { --node-color: #55c49b; }
   .transfer-node.waypoint-node .track-dot { --node-color: linear-gradient(90deg, #55c49b 0 50%, #e3a94e 50%); }
+  .transfer-node.origin-node .track-dot { --node-color: linear-gradient(90deg, #55c49b 0 50%, #5575df 50%); }
+  .transfer-node.destination-node .track-dot { --node-color: linear-gradient(90deg, #55c49b 0 50%, #d96f57 50%); }
   .transfer-label { color: #7dd9b6; }
   .track-line-label { color: var(--blue-dark); background: #1b2a40; }
   .transfer-wait { color: #f6b994; }

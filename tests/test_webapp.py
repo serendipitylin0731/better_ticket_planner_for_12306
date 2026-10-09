@@ -92,11 +92,11 @@ class PlanningServiceTests(unittest.TestCase):
             for option in (*journey["origin_options"], *journey["destination_options"]):
                 self.assertEqual({"station", "time"}, set(option))
 
-    def test_plans_through_ordered_origin_and_destination_groups(self) -> None:
+    def test_plans_through_unordered_origin_and_destination_groups(self) -> None:
         result = self.service.plan(
             self.payload(
-                origin_groups=[["甲城站"], ["甲城东站"]],
-                destination_groups=[["中转站"], ["乙城东站"]],
+                origin_groups=[["甲城东站"], ["甲城站"]],
+                destination_groups=[["乙城东站"], ["中转站"]],
                 max_transfers=0,
             )
         )
@@ -105,11 +105,37 @@ class PlanningServiceTests(unittest.TestCase):
             [[leg["train_no"] for leg in journey["legs"]] for journey in result["journeys"]],
         )
         self.assertEqual(
-            ["A2", "B1"],
+            ["A1", "B2"],
             [group["label"] for group in result["journeys"][0]["waypoint_groups"]],
         )
-        self.assertEqual("A1", result["journeys"][0]["origin_group_label"])
-        self.assertEqual("B2", result["journeys"][0]["destination_group_label"])
+        self.assertEqual(
+            ["origin", "destination"],
+            [group["kind"] for group in result["journeys"][0]["waypoint_groups"]],
+        )
+        self.assertEqual("A2", result["journeys"][0]["origin_group_label"])
+        self.assertEqual("B1", result["journeys"][0]["destination_group_label"])
+
+    def test_explicit_single_waypoint_uses_unnumbered_a_p_b_labels(self) -> None:
+        result = self.service.plan(
+            self.payload(
+                origin_groups=[["甲城站"]],
+                waypoint_groups=[["甲城东站", "中转站"]],
+                destination_groups=[["乙城东站"]],
+                max_transfers=0,
+            )
+        )
+
+        journey = next(
+            item for item in result["journeys"]
+            if [leg["train_no"] for leg in item["legs"]] == ["G100"]
+        )
+        self.assertEqual("A", journey["origin_group_label"])
+        self.assertEqual("B", journey["destination_group_label"])
+        self.assertEqual(["P"], [group["label"] for group in journey["waypoint_groups"]])
+        self.assertEqual(
+            {"甲城东站", "中转站"},
+            set(result["waypoint_groups"][0]),
+        )
 
     def test_serializes_all_optional_waypoints_on_the_same_train(self) -> None:
         result = self.service.plan(
@@ -259,11 +285,12 @@ class LiveDataValidationTests(unittest.TestCase):
                     "max_transfers": 1,
                 })
 
-        self.assertEqual(4, result["pair_request_count"])
-        self.assertEqual(3, result["stop_request_count"])
-        self.assertEqual(16, result["estimated_seconds"])
+        self.assertEqual(5, result["pair_request_count"])
+        self.assertEqual(5, result["stop_request_count"])
+        self.assertEqual(22, result["estimated_seconds"])
         self.assertEqual(1, result["estimated_minutes"])
         self.assertEqual(["中转站"], result["queried_via_stations"])
+        self.assertEqual(2, result["static_train_combination_count"])
         self.assertTrue(result["static_estimate_available"])
 
     def test_static_transfer_suggestion_returns_five_best_distinct_hubs(self) -> None:
@@ -484,16 +511,17 @@ class LiveDataValidationTests(unittest.TestCase):
             ):
                 result = service.sync({
                     "date": "2026-09-20",
-                    "origin_groups": [["甲城站"], ["甲城东站"]],
-                    "destination_groups": [["中转站"], ["乙城东站"]],
+                    "origin_groups": [["甲城站"]],
+                    "waypoint_groups": [["甲城东站"], ["中转站"]],
+                    "destination_groups": [["乙城东站"]],
                     "vias": ["用户枢纽"],
                     "max_transfers": 1,
                 })
 
         self.assertEqual(
             [
-                ("自动枢纽",),
                 ("用户枢纽",),
+                ("自动枢纽",),
                 ("甲城东站",),
                 ("中转站",),
             ],
@@ -504,8 +532,9 @@ class LiveDataValidationTests(unittest.TestCase):
             and call.kwargs["destinations"] == ("乙城东站",)
             for call in factory.call_args_list
         ))
-        self.assertEqual([["甲城站"], ["甲城东站"]], result["origin_groups"])
-        self.assertEqual([["中转站"], ["乙城东站"]], result["destination_groups"])
+        self.assertEqual([["甲城站"]], result["origin_groups"])
+        self.assertEqual([["甲城东站"], ["中转站"]], result["waypoint_groups"])
+        self.assertEqual([["乙城东站"]], result["destination_groups"])
         self.assertEqual(
             ["甲城东站", "中转站"],
             result["metadata"]["required_via_stations"],
@@ -574,6 +603,288 @@ class LiveDataValidationTests(unittest.TestCase):
         self.assertEqual(18, result["metadata"]["response_count"])
         self.assertEqual(6, result["metadata"]["cached_count"])
 
+    def test_sync_finishes_manual_hub_pairs_before_scored_hubs(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+
+        def provider_for(*args: object, **kwargs: object) -> Mock:
+            via = kwargs["via_stations"][0]
+            provider = Mock()
+            provider.load.return_value = services
+            provider.metadata = SimpleNamespace(
+                fetched_at=None, response_count=1, cached_count=0, stale=False
+            )
+            provider.resolved_vias = (via,)
+            provider.resolved_groups = {}
+            return provider
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: date(2026, 9, 20))
+            service._client.http.prune_before = Mock(return_value=0)
+            with (
+                patch.object(
+                    service,
+                    "_analyze_transfer_vias",
+                    return_value=(("自动枢纽",), {"自动枢纽": 0, "用户枢纽": 1}),
+                ),
+                patch(
+                    "ticket_plan.webapp.Rail12306Provider", side_effect=provider_for
+                ) as factory,
+            ):
+                service.sync({
+                    "date": "2026-09-20",
+                    "origin_groups": [["甲城站"], ["甲城东站"]],
+                    "waypoint_groups": [],
+                    "destination_groups": [["乙城东站"]],
+                    "vias": ["用户枢纽"],
+                    "max_transfers": 1,
+                })
+
+        self.assertEqual(
+            [("用户枢纽",), ("用户枢纽",), ("自动枢纽",), ("自动枢纽",)],
+            [call.kwargs["via_stations"] for call in factory.call_args_list],
+        )
+
+    def test_sync_splits_multiple_a_and_b_groups_into_bounded_pairs(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+
+        def provider_for(*args: object, **kwargs: object) -> Mock:
+            provider = Mock()
+            provider.load.return_value = services
+            provider.metadata = SimpleNamespace(
+                fetched_at=None, response_count=1, cached_count=0, stale=False
+            )
+            provider.resolved_vias = ()
+            provider.resolved_groups = {}
+            return provider
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: date(2026, 9, 20))
+            service._client.http.prune_before = Mock(return_value=0)
+            with patch(
+                "ticket_plan.webapp.Rail12306Provider", side_effect=provider_for
+            ) as factory:
+                result = service.sync({
+                    "date": "2026-09-20",
+                    "origin_groups": [["甲城站"], ["甲城东站"]],
+                    "waypoint_groups": [],
+                    "destination_groups": [["乙城站"], ["乙城东站"]],
+                    "vias": [],
+                    "max_transfers": 0,
+                })
+
+        self.assertEqual(
+            [
+                (("甲城站",), ("乙城站",)),
+                (("甲城站",), ("乙城东站",)),
+                (("甲城东站",), ("乙城站",)),
+                (("甲城东站",), ("乙城东站",)),
+            ],
+            [
+                (call.kwargs["origins"], call.kwargs["destinations"])
+                for call in factory.call_args_list
+            ],
+        )
+        self.assertEqual(
+            [["甲城站"], ["甲城东站"]], result["origin_groups"]
+        )
+        self.assertEqual(
+            [["乙城站"], ["乙城东站"]], result["destination_groups"]
+        )
+
+    def test_sync_merges_changed_numbers_for_same_physical_train(self) -> None:
+        base = DatasetRepository(DATA_DIR).load("sample_timetable.json").services[0]
+        aliases = iter(("G100", "G101"))
+
+        def provider_for(*args: object, **kwargs: object) -> Mock:
+            service = TrainService(
+                next(aliases),
+                base.service_date,
+                base.stops,
+                service_id="physical-g100",
+            )
+            provider = Mock()
+
+            def load() -> tuple[TrainService, ...]:
+                kwargs["on_service"](service)
+                return (service,)
+
+            provider.load.side_effect = load
+            provider.metadata = SimpleNamespace(
+                fetched_at=None, response_count=1, cached_count=0, stale=False
+            )
+            provider.resolved_vias = ()
+            provider.resolved_groups = {}
+            return provider
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: date(2026, 9, 20))
+            service._client.http.prune_before = Mock(return_value=0)
+            with patch(
+                "ticket_plan.webapp.Rail12306Provider", side_effect=provider_for
+            ):
+                result = service.sync({
+                    "date": "2026-09-20",
+                    "origin_groups": [["甲城站"], ["甲城东站"]],
+                    "waypoint_groups": [],
+                    "destination_groups": [["乙城东站"]],
+                    "vias": [],
+                    "max_transfers": 0,
+                })
+            snapshot = DatasetRepository(directory).load(result["dataset"])
+
+        self.assertEqual(1, result["service_count"])
+        self.assertEqual(1, len(snapshot.services))
+        self.assertEqual("G100/G101", snapshot.services[0].train_no)
+        self.assertEqual("physical-g100", snapshot.services[0].service_id)
+
+    def test_sync_completes_live_number_from_static_slash_aliases(self) -> None:
+        base = DatasetRepository(DATA_DIR).load("sample_timetable.json").services[0]
+        live_service = TrainService(
+            "G101",
+            base.service_date,
+            base.stops,
+            service_id="physical-g100",
+        )
+
+        def provider_for(*args: object, **kwargs: object) -> Mock:
+            provider = Mock()
+
+            def load() -> tuple[TrainService, ...]:
+                kwargs["on_service"](live_service)
+                return (live_service,)
+
+            provider.load.side_effect = load
+            provider.metadata = SimpleNamespace(
+                fetched_at=None, response_count=1, cached_count=0, stale=False
+            )
+            provider.resolved_vias = ()
+            provider.resolved_groups = {}
+            return provider
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: date(2026, 9, 20))
+            service._client.http.prune_before = Mock(return_value=0)
+
+            def static_priority(*args: object, **kwargs: object) -> dict[str, int]:
+                service._last_static_alias_groups = {
+                    "G100": "G100/G101",
+                    "G101": "G100/G101",
+                }
+                return {}
+
+            with (
+                patch.object(service, "_static_service_priority", side_effect=static_priority),
+                patch(
+                    "ticket_plan.webapp.Rail12306Provider", side_effect=provider_for
+                ),
+            ):
+                result = service.sync({
+                    "date": "2026-09-20",
+                    "origins": ["甲城站"],
+                    "destinations": ["乙城东站"],
+                    "vias": [],
+                    "max_transfers": 0,
+                })
+            snapshot = DatasetRepository(directory).load(result["dataset"])
+
+        self.assertEqual("G101/G100", snapshot.services[0].train_no)
+
+    def test_sync_visits_ranked_train_combinations_before_fallback_pairs(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+
+        def provider_for(*args: object, **kwargs: object) -> Mock:
+            provider = Mock()
+            provider.load.return_value = services
+            provider.metadata = SimpleNamespace(
+                fetched_at=None, response_count=1, cached_count=0, stale=False
+            )
+            provider.resolved_vias = ()
+            provider.resolved_groups = {}
+            return provider
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(directory, today=lambda: date(2026, 9, 20))
+            service._client.http.prune_before = Mock(return_value=0)
+
+            def static_priority(*args: object, **kwargs: object) -> dict[str, int]:
+                service._last_static_journey_specs = (
+                    (0, "甲城东站", "乙城东站", "G100"),
+                    (0, "甲城站", "乙城站", "K300"),
+                )
+                service._last_static_train_combinations = (
+                    ("G100",),
+                    ("K300",),
+                )
+                return {"G100": 0, "K300": 1}
+
+            with (
+                patch.object(service, "_static_service_priority", side_effect=static_priority),
+                patch(
+                    "ticket_plan.webapp.Rail12306Provider", side_effect=provider_for
+                ) as factory,
+            ):
+                result = service.sync({
+                    "date": "2026-09-20",
+                    "origin_groups": [["甲城站"], ["甲城东站"]],
+                    "waypoint_groups": [],
+                    "destination_groups": [["乙城站"], ["乙城东站"]],
+                    "vias": [],
+                    "max_transfers": 0,
+                })
+
+        requested_specs = [
+            (
+                call.kwargs["origins"],
+                call.kwargs["destinations"],
+                call.kwargs["allowed_service_numbers"],
+            )
+            for call in factory.call_args_list
+        ]
+        self.assertEqual(
+            (("甲城东站",), ("乙城东站",), ("G100",)), requested_specs[0]
+        )
+        self.assertEqual(
+            (("甲城站",), ("乙城站",), ("K300",)), requested_specs[1]
+        )
+        self.assertEqual(6, len(requested_specs))
+        self.assertTrue(all(not spec[2] for spec in requested_specs[2:]))
+        self.assertEqual(
+            [["G100"], ["K300"]],
+            result["metadata"]["static_train_combinations"],
+        )
+
+    def test_static_prefilter_links_p_to_full_ranked_train_combination(self) -> None:
+        snapshot = DatasetRepository(DATA_DIR).load("sample_timetable.json")
+        repository = Mock()
+        repository.load.return_value = snapshot
+        with tempfile.TemporaryDirectory() as directory:
+            service = LiveDataService(
+                directory,
+                today=lambda: date(2026, 9, 20),
+                repository=repository,
+            )
+            service._static_service_priority(
+                {
+                    "origin_groups": [["甲城东站"], ["甲城站"]],
+                    "waypoint_groups": [["中转站"]],
+                    "destination_groups": [["乙城东站"]],
+                    "train_types": ["G", "D", "C", "Z", "T", "K", "OTHER"],
+                    "min_transfer": 15,
+                    "max_transfer": 360,
+                },
+                ("甲城东站", "甲城站"),
+                ("乙城东站",),
+                max_transfers=0,
+            )
+
+        self.assertEqual(
+            ((0, "甲城站", "乙城东站", "G100"),),
+            service._last_static_journey_specs,
+        )
+        self.assertEqual(
+            (("G100",),), service._last_static_train_combinations
+        )
+
     def test_sync_unions_suggested_and_selected_hubs_without_duplicates(self) -> None:
         services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
 
@@ -614,7 +925,7 @@ class LiveDataValidationTests(unittest.TestCase):
 
         suggest.assert_called_once()
         self.assertEqual(
-            [("中转站",), ("枢纽二",), ("枢纽三",), ("用户枢纽",)],
+            [("中转站",), ("用户枢纽",), ("枢纽二",), ("枢纽三",)],
             [call.kwargs["via_stations"] for call in factory.call_args_list],
         )
         self.assertEqual(["中转站", "用户枢纽"], result["metadata"]["selected_via_stations"])
@@ -665,7 +976,7 @@ class LiveDataValidationTests(unittest.TestCase):
                     "max_transfers": 1,
                 })
 
-        expected = ["用户快站", "自动快站", "用户中站", "自动中站", "自动慢站"]
+        expected = ["用户快站", "用户中站", "用户未知站", "自动快站", "自动中站"]
         self.assertEqual(
             [(station,) for station in expected],
             [call.kwargs["via_stations"] for call in factory.call_args_list],
@@ -675,7 +986,8 @@ class LiveDataValidationTests(unittest.TestCase):
             result["metadata"]["candidate_via_stations"],
         )
         self.assertEqual(expected, result["metadata"]["queried_via_stations"])
-        self.assertNotIn("用户未知站", result["metadata"]["via_stations"])
+        self.assertIn("用户未知站", result["metadata"]["via_stations"])
+        self.assertNotIn("自动慢站", result["metadata"]["via_stations"])
         self.assertEqual(5, result["metadata"]["response_count"])
 
     def test_sync_rejects_vias_for_direct_only_and_more_than_three_manual_hubs(self) -> None:
@@ -895,13 +1207,13 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn('id="loading-stagnant" hidden', body)
             self.assertIn("首次查询预计搜索时间正在估算", body)
             self.assertIn('id="background-search-option" hidden', body)
-            self.assertIn("允许后台静默搜索，搜索成功将通知", body)
+            self.assertIn("退到后台后静默搜索，完成时将通知", body)
             self.assertIn('href="mailto:serendipity_lin@sjtu.edu.cn"', body)
             self.assertIn('id="via-fieldset" hidden disabled', body)
             self.assertIn('id="via-search"', body)
-            self.assertIn('id="add-origin-group"', body)
-            self.assertIn('id="add-destination-group"', body)
-            self.assertIn("＋途径", body)
+            self.assertIn('id="route-sequence"', body)
+            self.assertNotIn('id="add-origin-group"', body)
+            self.assertNotIn('id="add-destination-group"', body)
             self.assertNotIn('id="live-via"', body)
             self.assertIn('<option value="0" selected>', body)
             self.assertIn('id="dataset-note"', body)
@@ -920,7 +1232,7 @@ class HttpServerTests(unittest.TestCase):
             self.assertNotIn('id="sync-button"', body)
             self.assertNotIn('class="live-source"', body)
             self.assertNotIn("0–3次换乘", body)
-            self.assertLess(body.index('id="origin-search"'), body.index('id="results-title"'))
+            self.assertLess(body.index('id="route-sequence"'), body.index('id="results-title"'))
             self.assertNotIn("live-origin", body)
             self.assertNotIn("origin-groups", body)
             self.assertEqual("DENY", response.headers["X-Frame-Options"])
@@ -938,6 +1250,8 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn(".transfer-node .track-dot", styles)
             self.assertIn("var(--transfer-green)", styles)
             self.assertIn(".transfer-node.waypoint-node .track-dot", styles)
+            self.assertIn(".transfer-node.origin-node .track-dot", styles)
+            self.assertIn(".transfer-node.destination-node .track-dot", styles)
             self.assertIn("linear-gradient(90deg", styles)
             self.assertIn(".track-dot::before, .track-dot::after", styles)
             self.assertIn(".track-incoming", styles)
@@ -948,6 +1262,8 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn(".station-overflow", styles)
             self.assertIn(".group-add-button", styles)
             self.assertIn(".route-link::before", styles)
+            self.assertIn(".route-add-waypoint", styles)
+            self.assertIn(".route-index.waypoint", styles)
             self.assertIn(".android-app .query-panel > .route-selectors { margin-top: 26px; }", styles)
             self.assertIn("content-visibility: auto", styles)
             self.assertIn(".endpoint-node-station", styles)
@@ -963,14 +1279,16 @@ class HttpServerTests(unittest.TestCase):
 
         with urlopen(f"{self.base_url}/app.js", timeout=2) as response:
             script = response.read().decode("utf-8")
+            self.assertIn("secondaryKinds: waypointLabels.map", script)
+            self.assertIn("const nodeKinds = [...new Set([kind, ...secondaryKinds])]", script)
             self.assertIn("appendEndpointNode(body, option", script)
             self.assertIn('kind: "origin"', script)
             self.assertIn('kind: "destination"', script)
             self.assertIn('"track-line-label", lineLabel', script)
             self.assertNotIn('"time-arrow-label"', script)
-            self.assertIn("appendTransferNode(body, previousLeg, leg", script)
+            self.assertIn("appendTransferNode(", script)
             self.assertIn("option.at_leg_destination && option.station === leg.origin", script)
-            self.assertIn("`T${transferIndex + 1} · 换乘车站`", script)
+            self.assertIn('transferCount === 1 ? "T"', script)
             self.assertIn("appendTransferWait(copy, waitLeg)", script)
             self.assertIn("`在 ${nextLeg.origin} 等候 ${nextLeg.wait_minutes} 分钟`", script)
             self.assertNotIn('"leg-destination"', script)
@@ -994,12 +1312,18 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn("loadServerStaticData", script)
             self.assertIn("planWithStaticData", script)
             self.assertIn("origin_groups: selection.originGroups", script)
-            self.assertIn("function addRouteGroup(kind)", script)
-            self.assertIn("function removeRouteGroup(kind, index)", script)
-            self.assertIn("const isOnlyGroup = groups.length === 1", script)
-            self.assertIn("index === groups.length - 1", script)
-            self.assertIn("groups.splice(groups.length - 1, 0, new Set())", script)
-            self.assertNotIn('$("#add-destination-group").addEventListener', script)
+            self.assertIn("waypoint_groups: selection.waypointGroups", script)
+            self.assertIn("function addWaypointGroup(index)", script)
+            self.assertIn("function removeWaypointGroup(index)", script)
+            self.assertIn("function addEndpointGroup(kind)", script)
+            self.assertIn("function removeEndpointGroup(kind, index)", script)
+            self.assertIn('`origin-${index}`', script)
+            self.assertIn('`destination-${index}`', script)
+            self.assertIn("A 组均需经过，组间顺序不限", script)
+            self.assertIn("B 组均需经过，组间顺序不限", script)
+            self.assertIn("state.waypointGroups.splice(index, 0, new Set())", script)
+            self.assertIn("routeLinkElement(state.waypointGroups.length)", script)
+            self.assertIn('"在此处添加途径车站"', script)
             self.assertIn("function appendWaypointNodes(container, nodes)", script)
             self.assertIn("function stopPlanningTimer()", script)
             self.assertIn("已搜索 ${minutes}分${seconds % 60}秒", script)
@@ -1031,6 +1355,7 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn('nodeTime.append(element("strong", "", clock(option.time)))', script)
             self.assertNotIn('"option-pill"', script)
             self.assertIn("state.originGroups = originGroups.map", script)
+            self.assertIn("state.waypointGroups = waypointGroups.map", script)
             self.assertIn("state.destinationGroups = destinationGroups.map", script)
             self.assertNotIn("result.origins.filter", script)
 

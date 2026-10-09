@@ -31,6 +31,10 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private WebView webView;
     private boolean firstStart = true;
+    private boolean appVisible;
+    private boolean backgroundPlanningActive;
+    private int backgroundEstimatedSeconds;
+    private long backgroundPlanningStartedAtMillis;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -52,6 +56,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        appVisible = true;
         if (firstStart) {
             firstStart = false;
             return;
@@ -71,6 +76,26 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         PlanningForegroundService.cancel(this);
+    }
+
+    @Override
+    protected void onStop() {
+        appVisible = false;
+        if (backgroundPlanningActive) {
+            PlanningForegroundService.start(this, remainingEstimatedSeconds());
+        }
+        super.onStop();
+    }
+
+    private int remainingEstimatedSeconds() {
+        if (backgroundEstimatedSeconds <= 0 || backgroundPlanningStartedAtMillis <= 0) {
+            return 0;
+        }
+        long elapsedSeconds = Math.max(
+            0,
+            (System.currentTimeMillis() - backgroundPlanningStartedAtMillis) / 1000L
+        );
+        return (int) Math.max(1, backgroundEstimatedSeconds - elapsedSeconds);
     }
 
     private void showStartingView() {
@@ -112,7 +137,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/0.9.4");
+        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/0.12.1");
         WebView.setWebContentsDebuggingEnabled(false);
         webView.addJavascriptInterface(new PlanningBridge(), "TicketPlanAndroid");
         webView.setWebViewClient(new WebViewClient() {
@@ -148,32 +173,55 @@ public final class MainActivity extends Activity {
         public void beginBackgroundSearch(int estimatedSeconds) {
             runOnUiThread(() -> {
                 requestNotificationPermissionIfNeeded();
-                PlanningForegroundService.start(
-                    MainActivity.this,
-                    Math.max(0, estimatedSeconds)
-                );
+                if (!backgroundPlanningActive) {
+                    backgroundPlanningStartedAtMillis = System.currentTimeMillis();
+                }
+                backgroundPlanningActive = true;
+                backgroundEstimatedSeconds = Math.max(0, estimatedSeconds);
+                if (appVisible) {
+                    PlanningForegroundService.cancel(MainActivity.this);
+                } else {
+                    PlanningForegroundService.start(
+                        MainActivity.this,
+                        remainingEstimatedSeconds()
+                    );
+                }
             });
         }
 
         @JavascriptInterface
         public void completeBackgroundSearch(int resultCount) {
-            runOnUiThread(() -> PlanningForegroundService.complete(
-                MainActivity.this,
-                Math.max(0, resultCount)
-            ));
+            runOnUiThread(() -> {
+                backgroundPlanningActive = false;
+                if (appVisible) {
+                    PlanningForegroundService.cancel(MainActivity.this);
+                } else {
+                    PlanningForegroundService.complete(
+                        MainActivity.this,
+                        Math.max(0, resultCount)
+                    );
+                }
+            });
         }
 
         @JavascriptInterface
         public void failBackgroundSearch(String errorMessage) {
-            runOnUiThread(() -> PlanningForegroundService.fail(
-                MainActivity.this,
-                errorMessage
-            ));
+            runOnUiThread(() -> {
+                backgroundPlanningActive = false;
+                if (appVisible) {
+                    PlanningForegroundService.cancel(MainActivity.this);
+                } else {
+                    PlanningForegroundService.fail(MainActivity.this, errorMessage);
+                }
+            });
         }
 
         @JavascriptInterface
         public void cancelBackgroundSearch() {
-            runOnUiThread(() -> PlanningForegroundService.cancel(MainActivity.this));
+            runOnUiThread(() -> {
+                backgroundPlanningActive = false;
+                PlanningForegroundService.cancel(MainActivity.this);
+            });
         }
     }
 

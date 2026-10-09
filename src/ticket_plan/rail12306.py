@@ -22,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-from .models import Stop, TrainService
+from .models import Stop, TrainService, merge_train_numbers
 
 
 STATION_URL = "https://kyfw.12306.cn/otn/resources/js/framework/station_name.js"
@@ -541,6 +541,7 @@ def parse_train_stops(document: object, reference: TrainReference) -> TrainServi
             train_no=reference.train_no,
             service_date=reference.service_date,
             stops=tuple(stops),
+            service_id=reference.internal_train_no,
         )
     except ValueError as exc:
         raise RemoteSchemaError(str(exc)) from exc
@@ -745,6 +746,7 @@ class Rail12306Provider:
         exact_vias: bool = False,
         service_priority: Mapping[str, int] | None = None,
         known_service_numbers: Iterable[str] = (),
+        allowed_service_numbers: Iterable[str] = (),
         on_service: Callable[[TrainService], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
         should_prioritize_unseen: Callable[[], bool] | None = None,
@@ -764,6 +766,11 @@ class Rail12306Provider:
         self.exact_vias = exact_vias
         self.service_priority = dict(service_priority or {})
         self.known_service_numbers = frozenset(known_service_numbers)
+        self.allowed_service_numbers = frozenset(
+            alias
+            for number in allowed_service_numbers
+            for alias in (number, *number.split("/"))
+        )
         self.on_service = on_service
         self.should_stop = should_stop or (lambda: False)
         self.should_prioritize_unseen = should_prioritize_unseen or (lambda: False)
@@ -858,6 +865,11 @@ class Rail12306Provider:
                 if self.should_stop():
                     break
                 for reference in self.client.query_pair(query_date, source, target):
+                    if (
+                        self.allowed_service_numbers
+                        and not self._matches_allowed_service(reference)
+                    ):
+                        continue
                     if self.exact_endpoints:
                         if (
                             source in origin_codes
@@ -881,15 +893,25 @@ class Rail12306Provider:
                             and reference.to_code != target
                         ):
                             continue
-                    references.setdefault(
-                        (reference.service_date, reference.internal_train_no), reference
+                    reference_key = (
+                        reference.service_date,
+                        reference.internal_train_no,
                     )
+                    existing_reference = references.get(reference_key)
+                    if existing_reference is None:
+                        references[reference_key] = reference
+                    else:
+                        references[reference_key] = replace(
+                            existing_reference,
+                            train_no=merge_train_numbers(
+                                existing_reference.train_no,
+                                reference.train_no,
+                            ),
+                        )
 
         references_in_order = list(references.values())
         references_in_order.sort(
-            key=lambda reference: self.service_priority.get(
-                reference.train_no, 1_000_000_000
-            )
+            key=self._reference_priority
         )
         services: dict[tuple[date, str], TrainService] = {}
         prioritizing_unseen = False
@@ -916,8 +938,14 @@ class Rail12306Provider:
                     reference_index = 0
             reference = references_in_order.pop(reference_index)
             service = self.client.train_stops(reference)
-            if service.service_key in services:
-                continue
+            existing_service = services.get(service.service_key)
+            if existing_service is not None:
+                combined_number = merge_train_numbers(
+                    existing_service.train_no, service.train_no
+                )
+                if combined_number == existing_service.train_no:
+                    continue
+                service = replace(existing_service, train_no=combined_number)
             services[service.service_key] = service
             if self.on_service is not None:
                 self.on_service(service)
@@ -934,3 +962,16 @@ class Rail12306Provider:
     def _is_known_service(self, reference: TrainReference) -> bool:
         numbers = (reference.train_no, *reference.train_no.split("/"))
         return any(number in self.known_service_numbers for number in numbers)
+
+    def _reference_priority(self, reference: TrainReference) -> int:
+        return min(
+            (
+                self.service_priority.get(number, 1_000_000_000)
+                for number in (reference.train_no, *reference.train_no.split("/"))
+            ),
+            default=1_000_000_000,
+        )
+
+    def _matches_allowed_service(self, reference: TrainReference) -> bool:
+        numbers = (reference.train_no, *reference.train_no.split("/"))
+        return any(number in self.allowed_service_numbers for number in numbers)

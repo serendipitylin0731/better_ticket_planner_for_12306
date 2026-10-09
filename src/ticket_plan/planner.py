@@ -90,12 +90,24 @@ class JourneyPlanner:
         exact_candidates: set[tuple[object, ...]] = set()
         frontier: dict[tuple[object, ...], list[tuple[datetime, datetime]]] = {}
         transfer_hubs = self._transfer_hubs if query.max_transfers >= 2 else None
-        if transfer_hubs is not None and query.required_station_groups:
+        phase_groups = (
+            *query.effective_origin_station_groups,
+            *query.required_station_groups,
+            *query.effective_destination_station_groups,
+        )
+        if transfer_hubs is not None and (
+            query.required_station_groups
+            or query.origin_station_groups
+            or query.destination_station_groups
+        ):
             transfer_hubs = transfer_hubs | frozenset().union(
-                *query.required_station_groups
+                *phase_groups
             )
         collapse_route_identity = (
-            transfer_hubs is not None and not query.required_station_groups
+            transfer_hubs is not None
+            and not query.required_station_groups
+            and not query.origin_station_groups
+            and not query.destination_station_groups
         )
 
         for origin in sorted(query.origins):
@@ -156,7 +168,11 @@ class JourneyPlanner:
                     collapse_route_identity=collapse_route_identity,
                 )
 
-        merged = self._merge_equivalent(candidates)
+        merge_endpoints = (
+            len(query.effective_origin_station_groups) == 1
+            and len(query.effective_destination_station_groups) == 1
+        )
+        merged = self._merge_equivalent(candidates) if merge_endpoints else candidates
         selected = sorted(merged, key=Journey.rank_key)[: query.limit]
         return sorted(
             selected,
@@ -210,6 +226,13 @@ class JourneyPlanner:
         used_services = frozenset(
             {*(leg.service_key for leg in prior_legs), service.service_key}
         )
+        service_completes_route = self._service_completes_route(
+            service,
+            event.stop_index,
+            prior_legs,
+            first_departure,
+            query,
+        )
         for alight in service.stops[event.stop_index + 1 :]:
             if alight.arrival is None or alight.station in visited:
                 continue
@@ -222,11 +245,13 @@ class JourneyPlanner:
                 destination=alight.station,
                 departure=departure,
                 arrival=alight.arrival,
+                service_id=service.service_id,
             )
             legs = prior_legs + (leg,)
             next_visited = visited | {alight.station}
 
             if alight.station in query.destinations:
+                matches_route = self._matches_route_groups(legs, query)
                 if self._arrival_allowed(alight.arrival, query):
                     exact_key = tuple(
                         (
@@ -240,15 +265,16 @@ class JourneyPlanner:
                     )
                     if (
                         exact_key not in exact_candidates
-                        and self._matches_required_station_groups(
-                            legs, query.required_station_groups
-                        )
+                        and matches_route
                     ):
                         exact_candidates.add(exact_key)
                         candidates.append(Journey(legs))
-                continue
+                if matches_route:
+                    continue
 
             if len(legs) >= query.max_transfers + 1:
+                continue
+            if service_completes_route:
                 continue
             if transfer_hubs is not None and alight.station not in transfer_hubs:
                 continue
@@ -265,6 +291,38 @@ class JourneyPlanner:
                 collapse_route_identity=collapse_route_identity,
             ):
                 queue.append(label)
+
+    def _service_completes_route(
+        self,
+        service: TrainService,
+        board_index: int,
+        prior_legs: tuple[JourneyLeg, ...],
+        first_departure: datetime,
+        query: Query,
+    ) -> bool:
+        board = service.stops[board_index]
+        assert board.departure is not None
+        for alight in service.stops[board_index + 1 :]:
+            if alight.arrival is None:
+                continue
+            if alight.arrival - first_departure > query.max_journey_duration:
+                break
+            if alight.station not in query.destinations:
+                continue
+            if not self._arrival_allowed(alight.arrival, query):
+                continue
+            leg = JourneyLeg(
+                service_date=service.service_date,
+                train_no=service.train_no,
+                origin=board.station,
+                destination=alight.station,
+                departure=board.departure,
+                arrival=alight.arrival,
+                service_id=service.service_id,
+            )
+            if self._matches_route_groups(prior_legs + (leg,), query):
+                return True
+        return False
 
     @staticmethod
     def _arrival_allowed(arrival: datetime, query: Query) -> bool:
@@ -316,14 +374,12 @@ class JourneyPlanner:
             tuple(leg.destination for leg in label.legs[:-1]),
         )
 
-    def _matches_required_station_groups(
+    def _matches_route_groups(
         self,
         legs: tuple[JourneyLeg, ...],
-        groups: tuple[frozenset[str], ...],
+        query: Query,
     ) -> bool:
-        if not groups:
-            return True
-        group_index = 0
+        stations: list[str] = []
         for leg in legs:
             service = self._services_by_key.get(leg.service_key)
             if service is None:
@@ -338,16 +394,52 @@ class JourneyPlanner:
             )
             if board_index is None:
                 return False
+            if not stations or stations[-1] != leg.origin:
+                stations.append(leg.origin)
             for stop in service.stops[board_index + 1 :]:
                 if stop.arrival is None or stop.arrival > leg.arrival:
                     break
-                if stop.station in groups[group_index]:
-                    group_index += 1
-                    if group_index == len(groups):
-                        return True
+                stations.append(stop.station)
                 if stop.station == leg.destination and stop.arrival == leg.arrival:
                     break
-        return False
+
+        cursor = self._match_unordered_groups(
+            stations, query.effective_origin_station_groups, 0
+        )
+        if cursor is None:
+            return False
+        for group in query.required_station_groups:
+            cursor = next(
+                (
+                    index
+                    for index in range(cursor + 1, len(stations))
+                    if stations[index] in group
+                ),
+                None,
+            )
+            if cursor is None:
+                return False
+        return self._match_unordered_groups(
+            stations, query.effective_destination_station_groups, cursor + 1
+        ) is not None
+
+    @staticmethod
+    def _match_unordered_groups(
+        stations: Sequence[str],
+        groups: tuple[frozenset[str], ...],
+        start: int,
+    ) -> int | None:
+        remaining = set(range(len(groups)))
+        for index in range(start, len(stations)):
+            station = stations[index]
+            remaining.difference_update(
+                group_index
+                for group_index in tuple(remaining)
+                if station in groups[group_index]
+            )
+            if not remaining:
+                return index
+        return None
 
     @staticmethod
     def _merge_equivalent(candidates: Iterable[Journey]) -> list[Journey]:
