@@ -222,6 +222,38 @@ class GtfsProviderTests(unittest.TestCase):
             with self.assertRaisesRegex(GtfsDataError, "不安全路径"):
                 validate_gtfs_zip(archive_path)
 
+    def test_ignores_large_unused_shapes_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive_path = Path(directory) / "with-shapes.zip"
+            _write_fixture(archive_path)
+            with zipfile.ZipFile(archive_path, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("shapes.txt", b"x" * 100_001)
+            with patch("ticket_plan.gtfs.MAX_MEMBER_BYTES", 100_000):
+                validate_gtfs_zip(archive_path)
+                services = GtfsTimetableProvider(
+                    archive_path, service_date=date(2026, 9, 21)
+                ).load()
+            self.assertEqual(2, len(services))
+
+    def test_skips_trip_with_reversed_stop_times(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive_path = Path(directory) / "reversed-times.zip"
+            _write_fixture(archive_path)
+            with zipfile.ZipFile(archive_path) as archive:
+                files = {name: archive.read(name) for name in archive.namelist()}
+            files["stop_times.txt"] = files["stop_times.txt"].replace(
+                b"24:50:00,24:55:00", b"47:53:00,24:55:00"
+            )
+            with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name, content in files.items():
+                    archive.writestr(name, content)
+
+            provider = GtfsTimetableProvider(archive_path, service_date=date(2026, 9, 21))
+            services = provider.load()
+
+        self.assertEqual([service.train_no for service in services], ["G1"])
+        self.assertEqual(provider.metadata["invalid_trip_count"], 1)
+
     def test_cli_writes_normalized_json_loadable_by_existing_provider(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

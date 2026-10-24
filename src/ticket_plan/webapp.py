@@ -1247,9 +1247,13 @@ class CommunityDataService:
                 timeout=60.0,
             )
             destination = self.data_dir / self.FILENAME
-            reused = self._source_hash == archive.sha256 and destination.is_file()
+            current_date = self._today()
+            reused = (
+                self._source_hash == archive.sha256
+                and self._snapshot_date(destination) == current_date.isoformat()
+            )
             if not reused:
-                document = timetable_from_archive(archive, self._today())
+                document = timetable_from_archive(archive, current_date)
                 self._atomic_document(destination, document)
                 self._source_hash = archive.sha256
                 self._atomic_text(self._state_path, f"{archive.sha256}\n")
@@ -1265,6 +1269,15 @@ class CommunityDataService:
             "service_count": service_count,
             "removed_legacy_files": removed,
         }
+
+    @staticmethod
+    def _snapshot_date(path: Path) -> str | None:
+        try:
+            with path.open(encoding="utf-8") as handle:
+                document = json.load(handle)
+            return document["metadata"].get("requested_date")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
 
     def _read_source_hash(self) -> str | None:
         try:
@@ -1365,7 +1378,7 @@ class CommunityDataUpdater:
             try:
                 result = self.service.refresh_latest()
                 action = "复用" if result["reused"] else "更新"
-                cache_note = "（网络失败，使用已校验缓存）" if result["from_cache"] else ""
+                cache_note = "（下载或校验失败，使用已校验缓存）" if result["from_cache"] else ""
                 self.logger(f"社区静态数据已{action}{cache_note}：{result['dataset']}")
             except Exception as exc:
                 self.logger(f"社区静态数据后台更新失败：{exc}")
@@ -1925,7 +1938,7 @@ class PlanningService:
 
 def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "TicketPlanLocal/0.13.3"
+        server_version = "TicketPlanLocal/0.13.4"
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)

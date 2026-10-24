@@ -74,9 +74,35 @@ async function initialize() {
   try {
     await refreshDatasetList();
     await loadLiveCatalog();
+    void watchInitialStaticRefresh();
   } catch (error) {
     showNotice(error.message, true);
     $("#submit-button").disabled = true;
+  }
+}
+
+async function watchInitialStaticRefresh() {
+  const datasetName = state.latestStaticDataset;
+  if (!datasetName || state.activeDataset !== datasetName) return;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    await new Promise((resolve) => window.setTimeout(resolve, 5000));
+    if (state.activeDataset !== datasetName || state.activeLiveJob) return;
+    try {
+      const payload = await request("/api/datasets");
+      const latest = payload.datasets.find((item) => item.name === datasetName && !item.error);
+      if (!latest) continue;
+      const metadata = latest.metadata || {};
+      if (metadata.source_sha256 === state.metadata.source_sha256
+        && metadata.requested_date === state.metadata.requested_date) continue;
+      const selection = selectedEndpoints();
+      const travelDate = $("#travel-date").value;
+      await loadDataset(datasetName);
+      restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
+      $("#travel-date").value = travelDate;
+      return;
+    } catch (error) {
+      // The initial refresh is best effort; keep the current usable snapshot.
+    }
   }
 }
 

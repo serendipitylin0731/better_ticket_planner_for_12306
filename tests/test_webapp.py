@@ -1189,7 +1189,10 @@ class CommunityDataValidationTests(unittest.TestCase):
             path=Path("cached.zip"),
             from_cache=False,
         )
-        document = {"metadata": {"service_count": 2}, "services": []}
+        document = {
+            "metadata": {"service_count": 2, "requested_date": "2026-09-20"},
+            "services": [],
+        }
         with tempfile.TemporaryDirectory() as directory:
             with (
                 patch("ticket_plan.webapp.download_latest", return_value=archive),
@@ -1198,12 +1201,39 @@ class CommunityDataValidationTests(unittest.TestCase):
                     return_value=document,
                 ) as convert,
             ):
-                first = CommunityDataService(directory).refresh_latest()
-                second = CommunityDataService(directory).refresh_latest()
+                first = CommunityDataService(directory, today=lambda: date(2026, 9, 20)).refresh_latest()
+                second = CommunityDataService(directory, today=lambda: date(2026, 9, 20)).refresh_latest()
 
         self.assertFalse(first["reused"])
         self.assertTrue(second["reused"])
         convert.assert_called_once()
+
+    def test_same_source_is_rebuilt_for_new_service_date(self) -> None:
+        archive = SimpleNamespace(sha256="a" * 64, path=Path("cached.zip"), from_cache=False)
+        current_date = [date(2026, 9, 20)]
+
+        def convert(_archive: object, requested_date: date) -> dict[str, object]:
+            return {
+                "metadata": {
+                    "service_count": 1,
+                    "requested_date": requested_date.isoformat(),
+                },
+                "services": [],
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = CommunityDataService(directory, today=lambda: current_date[0])
+            with (
+                patch("ticket_plan.webapp.download_latest", return_value=archive),
+                patch("ticket_plan.webapp.timetable_from_archive", side_effect=convert) as normalize,
+            ):
+                first = service.refresh_latest()
+                current_date[0] = date(2026, 9, 21)
+                second = service.refresh_latest()
+
+        self.assertFalse(first["reused"])
+        self.assertFalse(second["reused"])
+        self.assertEqual(2, normalize.call_count)
 
     def test_updater_refreshes_immediately(self) -> None:
         refreshed = threading.Event()

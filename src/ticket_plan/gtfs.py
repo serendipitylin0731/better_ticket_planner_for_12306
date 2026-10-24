@@ -7,6 +7,7 @@ import hashlib
 import io
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from collections import defaultdict
@@ -31,6 +32,7 @@ MAX_MEMBER_BYTES = 192 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_MEMBERS = 64
 REQUIRED_FILES = frozenset({"stops.txt", "trips.txt", "stop_times.txt"})
+TIMETABLE_FILES = REQUIRED_FILES | {"calendar.txt", "calendar_dates.txt"}
 _LINE_TRIP_RE = re.compile(r"[（(]全线[）)]\s*$")
 
 
@@ -92,14 +94,15 @@ def _safe_member_map(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
             if info.is_dir():
                 continue
             raise GtfsDataError(f"GTFS ZIP 包含不安全路径：{info.filename}")
-        if info.file_size > MAX_MEMBER_BYTES:
-            raise GtfsDataError(f"GTFS 文件过大：{info.filename}")
-        total_size += info.file_size
-        if total_size > MAX_TOTAL_BYTES:
-            raise GtfsDataError("GTFS 解压后总大小超过安全上限")
         basename = path.name.lower()
         if basename in members:
             raise GtfsDataError(f"GTFS ZIP 中存在重复文件名：{basename}")
+        if basename in TIMETABLE_FILES:
+            if info.file_size > MAX_MEMBER_BYTES:
+                raise GtfsDataError(f"GTFS 文件过大：{info.filename}")
+            total_size += info.file_size
+            if total_size > MAX_TOTAL_BYTES:
+                raise GtfsDataError("GTFS 解压后总大小超过安全上限")
         members[basename] = info
 
     missing = REQUIRED_FILES - members.keys()
@@ -113,10 +116,18 @@ def validate_gtfs_zip(path: Path) -> None:
         if path.stat().st_size > MAX_ARCHIVE_BYTES:
             raise GtfsDataError("GTFS ZIP 超过 64 MiB 安全上限")
         with zipfile.ZipFile(path) as archive:
-            _safe_member_map(archive)
-            bad_member = archive.testzip()
-            if bad_member is not None:
-                raise GtfsDataError(f"GTFS ZIP 校验失败：{bad_member}")
+            members = _safe_member_map(archive)
+            total_size = 0
+            for name in sorted(TIMETABLE_FILES & members.keys()):
+                with archive.open(members[name]) as source:
+                    member_size = 0
+                    while chunk := source.read(1024 * 1024):
+                        member_size += len(chunk)
+                        total_size += len(chunk)
+                        if member_size > MAX_MEMBER_BYTES:
+                            raise GtfsDataError(f"GTFS 文件过大：{name}")
+                        if total_size > MAX_TOTAL_BYTES:
+                            raise GtfsDataError("GTFS 解压后总大小超过安全上限")
     except FileNotFoundError as exc:
         raise GtfsDataError(f"GTFS 文件不存在：{path}") from exc
     except zipfile.BadZipFile as exc:
@@ -247,7 +258,7 @@ class GtfsTimetableProvider:
                 trips, synthetic_count, inactive_count = self._read_trips(
                     archive, members["trips.txt"], active_ids
                 )
-                stop_times = self._read_stop_times(
+                stop_times, invalid_trip_ids = self._read_stop_times(
                     archive, members["stop_times.txt"], trips, stops
                 )
         except zipfile.BadZipFile as exc:
@@ -260,6 +271,8 @@ class GtfsTimetableProvider:
         used_names: set[str] = set()
         renamed_count = 0
         for trip_id, trip in trips.items():
+            if trip_id in invalid_trip_ids:
+                continue
             rows = sorted(stop_times.get(trip_id, ()), key=lambda item: item.sequence)
             if len(rows) < 2:
                 short_trip_count += 1
@@ -277,20 +290,24 @@ class GtfsTimetableProvider:
                 )
 
             train_no = trip.train_no
+            renamed = False
             if train_no in used_names:
                 train_no = f"{train_no} [{trip_id}]"
                 suffix = 2
                 while train_no in used_names:
                     train_no = f"{trip.train_no} [{trip_id}-{suffix}]"
                     suffix += 1
-                renamed_count += 1
-            used_names.add(train_no)
+                renamed = True
             try:
                 services.append(
                     TrainService(train_no, self.service_date, tuple(normalized))
                 )
-            except ValueError as exc:
-                raise GtfsDataError(f"车次 {trip_id} 的时刻无效：{exc}") from exc
+            except ValueError:
+                invalid_trip_ids.add(trip_id)
+                continue
+            used_names.add(train_no)
+            if renamed:
+                renamed_count += 1
 
         if not services:
             raise GtfsDataError(
@@ -302,6 +319,7 @@ class GtfsTimetableProvider:
             "inactive_trip_count": inactive_count,
             "synthetic_line_trip_count": synthetic_count,
             "short_trip_count": short_trip_count,
+            "invalid_trip_count": len(invalid_trip_ids),
             "renamed_duplicate_count": renamed_count,
             "calendar_assumption": (
                 "calendar.txt 与 calendar_dates.txt 均不存在，已将全部 trip 应用于所选日期"
@@ -357,8 +375,9 @@ class GtfsTimetableProvider:
         info: zipfile.ZipInfo,
         trips: dict[str, _Trip],
         stops: dict[str, str],
-    ) -> dict[str, list[_StopTime]]:
+    ) -> tuple[dict[str, list[_StopTime]], set[str]]:
         result: dict[str, list[_StopTime]] = defaultdict(list)
+        invalid_trip_ids: set[str] = set()
         seen_sequences: set[tuple[str, int]] = set()
         for row in _csv_rows(archive, info):
             _require_columns(
@@ -398,11 +417,12 @@ class GtfsTimetableProvider:
                     f"stop_times.txt 车次 {trip_id} 的到发时间不能同时为空"
                 )
             if arrival is not None and departure is not None and arrival > departure:
-                raise GtfsDataError(f"车次 {trip_id} 在 {station} 到达晚于发车")
+                invalid_trip_ids.add(trip_id)
+                continue
             result[trip_id].append(
                 _StopTime(sequence, station, arrival, departure)
             )
-        return result
+        return result, invalid_trip_ids
 
 
 def _release_from_url(url: str) -> str | None:
@@ -434,7 +454,10 @@ def download_latest(cache_path: str | Path, *, timeout: float = 45.0) -> Downloa
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            resolved_url = response.geturl()
+            resolved = urllib.parse.urlsplit(response.geturl())
+            resolved_url = urllib.parse.urlunsplit(
+                (resolved.scheme, resolved.netloc, resolved.path, "", "")
+            )
             with temporary.open("wb") as output:
                 _copy_limited(response, output)
         validate_gtfs_zip(temporary)
