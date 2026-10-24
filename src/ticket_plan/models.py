@@ -76,12 +76,15 @@ class Query:
     arrival_end: datetime | None = None
     max_transfers: int = 0
     allowed_train_types: frozenset[str] | None = None
+    train_type_mode: str = "old"
     min_transfer: timedelta = timedelta(minutes=15)
     max_transfer: timedelta = timedelta(minutes=60)
     max_journey_duration: timedelta = timedelta(hours=48)
     limit: int = 50
 
     def __post_init__(self) -> None:
+        if self.train_type_mode not in {"old", "new"}:
+            raise ValueError("train_type_mode must be old or new")
         if not self.origins or not self.destinations:
             raise ValueError("origins and destinations must not be empty")
         if self.origins & self.destinations:
@@ -140,7 +143,11 @@ class Query:
             return True
         if service.train_type in self.allowed_train_types:
             return True
-        standard_types = {"G", "D", "C", "Z", "T", "K"}
+        standard_types = (
+            {"X", "G", "T", "K", "D", "C", "S", "Z", "N", "V", "Y"}
+            if self.train_type_mode == "new"
+            else {"G", "D", "C", "Z", "T", "K"}
+        )
         return "OTHER" in self.allowed_train_types and service.train_type not in standard_types
 
 

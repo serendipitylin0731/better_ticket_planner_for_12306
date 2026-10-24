@@ -34,6 +34,8 @@
               <button class="text-button" id="reset-button" type="button">重置</button>
             </div>
 
+            <div class="route-selectors" id="route-sequence"></div>
+
             <label class="field travel-date-field" for="travel-date">
               <span class="field-label">乘车日期</span>
               <input id="travel-date" type="date" required>
@@ -52,8 +54,12 @@
             </label>
 
             <fieldset class="field" id="train-types">
-              <legend class="field-label">车型偏好</legend>
-              <div class="type-grid">
+              <legend class="field-label">车型偏好 <a class="type-help-link" href="/train-prefix-guide.html" aria-label="查看新旧车次字头说明">字头说明 ↗</a></legend>
+              <div class="type-mode-switch" role="group" aria-label="车次字头规则">
+                <button class="type-mode-button" type="button" data-train-type-mode="old" aria-pressed="true">旧字头</button>
+                <button class="type-mode-button" type="button" data-train-type-mode="new" aria-pressed="false">新字头</button>
+              </div>
+              <div class="type-grid" id="train-types-old">
                 <label><input type="checkbox" value="G" checked><span>G</span></label>
                 <label><input type="checkbox" value="D" checked><span>D</span></label>
                 <label><input type="checkbox" value="C" checked><span>C</span></label>
@@ -62,6 +68,36 @@
                 <label><input type="checkbox" value="K" checked><span>K</span></label>
                 <label class="type-other"><input type="checkbox" value="OTHER" checked><span>其他</span></label>
               </div>
+              <div class="type-panel" id="train-types-new" hidden>
+                <div class="type-row">
+                  <span class="type-row-title">高速动车</span>
+                  <div class="type-grid">
+                    <label><input type="checkbox" value="X" checked><span>X</span></label>
+                    <label><input type="checkbox" value="G" checked><span>G</span></label>
+                    <label><input type="checkbox" value="T" checked><span>T</span></label>
+                    <label><input type="checkbox" value="K" checked><span>K</span></label>
+                  </div>
+                </div>
+                <div class="type-row">
+                  <span class="type-row-title">中速动车</span>
+                  <div class="type-grid">
+                    <label><input type="checkbox" value="D" checked><span>D</span></label>
+                    <label><input type="checkbox" value="C" checked><span>C</span></label>
+                    <label><input type="checkbox" value="S" checked><span>S</span></label>
+                  </div>
+                </div>
+                <div class="type-row">
+                  <span class="type-row-title">普速列车</span>
+                  <div class="type-grid">
+                    <label><input type="checkbox" value="Z" checked><span>Z</span></label>
+                    <label><input type="checkbox" value="N" checked><span>N</span></label>
+                    <label><input type="checkbox" value="V" checked><span>V</span></label>
+                    <label><input type="checkbox" value="Y" checked><span>Y</span></label>
+                    <label class="type-other"><input type="checkbox" value="OTHER" checked><span>其他</span></label>
+                  </div>
+                </div>
+              </div>
+              <span class="field-note">新旧车次分批切换，请按乘车日期选择字头规则。</span>
             </fieldset>
 
             <section class="advanced" aria-labelledby="advanced-title">
@@ -89,22 +125,19 @@
               </div>
             </section>
 
-            <button class="primary-button" id="submit-button" type="submit"><span>自动规划</span><span aria-hidden="true">→</span></button>
             <label class="background-search-option" id="background-search-option" hidden>
               <input id="background-search" type="checkbox">
               <span>退到后台后静默搜索，完成时将通知</span>
             </label>
-            <button class="secondary-button" id="static-plan-button" type="button">用静态数据生成</button>
             <p class="dataset-summary">
-              <span class="dataset-source"><span id="live-title">本地静态时刻表</span><button class="static-refresh-button" id="refresh-static-button" type="button" hidden>立即更新</button></span>
+              <span class="dataset-source"><span id="live-title">辅助时刻表</span><button class="static-refresh-button" id="refresh-static-button" type="button" hidden>立即更新</button></span>
               <span>采集时间 <strong id="dataset-note">正在读取…</strong></span>
             </p>
             <p class="plan-status" id="plan-status" aria-live="polite">自动规划将重新获取 12306 所选日期的实际车次。</p>
+            <button class="primary-button" id="submit-button" type="submit"><span>自动规划</span><span aria-hidden="true">→</span></button>
           </aside>
 
           <section class="results-panel" aria-labelledby="results-title">
-            <div class="route-selectors" id="route-sequence"></div>
-
             <div class="results-heading">
               <div>
                 <p class="step-label">02 · RESULTS</p>
@@ -117,6 +150,11 @@
                 </div>
                 <span class="result-count" id="result-count">尚未规划</span>
               </div>
+            </div>
+
+            <div class="journey-view-switch" id="journey-view-switch" role="group" aria-label="候选行程类型" hidden>
+              <button class="journey-view-button" type="button" data-journey-view="direct" aria-pressed="true">直达 <span id="direct-journey-count">0</span></button>
+              <button class="journey-view-button" type="button" data-journey-view="transfer" aria-pressed="false">中转 <span id="transfer-journey-count">0</span></button>
             </div>
 
             <p class="sr-only" id="result-live" aria-live="polite"></p>

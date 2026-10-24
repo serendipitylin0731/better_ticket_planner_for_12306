@@ -57,6 +57,52 @@ class JourneyPlannerTests(unittest.TestCase):
             )
         )
 
+    def test_direct_train_is_not_used_as_a_later_transfer_leg(self) -> None:
+        def moment(hour: int, minute: int) -> datetime:
+            return datetime(2026, 9, 20, hour, minute)
+
+        services = (
+            TrainService("G1", TRAVEL_DATE, (
+                Stop("A", None, moment(8, 0)),
+                Stop("X", moment(8, 30), moment(8, 35)),
+                Stop("B", moment(9, 0), None),
+            )),
+            TrainService("D1", TRAVEL_DATE, (
+                Stop("A", None, moment(8, 0)),
+                Stop("X", moment(8, 20), None),
+            )),
+            TrainService("K1", TRAVEL_DATE, (
+                Stop("X", None, moment(8, 50)),
+                Stop("B", moment(9, 20), None),
+            )),
+            TrainService("G2", TRAVEL_DATE, (
+                Stop("A", None, moment(8, 5)),
+                Stop("B", moment(8, 50), None),
+            )),
+        )
+        planner = JourneyPlanner(services)
+        query = Query(
+            travel_date=TRAVEL_DATE,
+            origins=frozenset({"A"}),
+            destinations=frozenset({"B"}),
+            max_transfers=1,
+        )
+        journeys = planner.plan(query)
+        self.assertIn(("G1",), [journey.train_numbers for journey in journeys])
+        self.assertIn(("D1", "K1"), [journey.train_numbers for journey in journeys])
+        self.assertFalse(any(
+            journey.transfers and "G1" in journey.train_numbers
+            for journey in journeys
+        ))
+        limited = planner.plan(Query(
+            travel_date=TRAVEL_DATE,
+            origins=frozenset({"A"}),
+            destinations=frozenset({"B"}),
+            max_transfers=1,
+            limit=2,
+        ))
+        self.assertEqual({0, 1}, {journey.transfers for journey in limited})
+
     def test_train_reaching_destination_may_transfer_when_required_p_is_missing(self) -> None:
         def moment(hour: int, minute: int) -> datetime:
             return datetime(2026, 9, 20, hour, minute)
@@ -170,6 +216,30 @@ class JourneyPlannerTests(unittest.TestCase):
         self.assertTrue(
             all(leg.train_no.startswith("G") for item in journeys for leg in item.legs)
         )
+
+    def test_old_and_new_type_modes_keep_other_meaning_distinct(self) -> None:
+        stops = (
+            Stop("甲城站", None, datetime(2026, 9, 20, 8)),
+            Stop("乙城站", datetime(2026, 9, 20, 9), None),
+        )
+        old_other = self.query(allowed_train_types=frozenset({"OTHER"}))
+        new_other = self.query(
+            allowed_train_types=frozenset({"OTHER"}), train_type_mode="new"
+        )
+        for prefix in ("X", "S", "N", "V", "Y"):
+            service = TrainService(f"{prefix}1", TRAVEL_DATE, stops)
+            self.assertTrue(old_other.accepts_train(service))
+            self.assertFalse(new_other.accepts_train(service))
+            self.assertTrue(
+                self.query(
+                    allowed_train_types=frozenset({prefix}), train_type_mode="new"
+                ).accepts_train(service)
+            )
+        self.assertTrue(new_other.accepts_train(TrainService("Q1", TRAVEL_DATE, stops)))
+
+    def test_train_type_mode_must_be_known(self) -> None:
+        with self.assertRaisesRegex(ValueError, "train_type_mode"):
+            self.query(train_type_mode="future")
 
     def test_minimum_transfer_time_is_respected(self) -> None:
         journeys = self.planner.plan(

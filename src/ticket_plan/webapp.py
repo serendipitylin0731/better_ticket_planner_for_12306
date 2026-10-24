@@ -866,6 +866,7 @@ class LiveDataService:
                 ),
                 max_transfers=1,
                 allowed_train_types=allowed_types,
+                train_type_mode=str(payload.get("train_type_mode", "old")),
                 min_transfer=timedelta(
                     minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)
                 ),
@@ -954,6 +955,7 @@ class LiveDataService:
                 allowed_train_types=frozenset(
                     str(item).strip().upper() for item in raw_types if str(item).strip()
                 ) or None,
+                train_type_mode=str(payload.get("train_type_mode", "old")),
                 min_transfer=timedelta(minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)),
                 max_transfer=timedelta(minutes=_integer(payload.get("max_transfer"), "最长换乘时间", 60)),
                 limit=50,
@@ -1866,6 +1868,7 @@ class PlanningService:
                 arrival_end=_date_time(payload.get("arrival_end")),
                 max_transfers=_integer(payload.get("max_transfers"), "换乘次数", 0),
                 allowed_train_types=allowed_types,
+                train_type_mode=str(payload.get("train_type_mode", "old")),
                 min_transfer=timedelta(
                     minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)
                 ),
@@ -1899,7 +1902,7 @@ class PlanningService:
 
 def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "TicketPlanLocal/0.12.1"
+        server_version = "TicketPlanLocal/0.13.2"
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -1940,7 +1943,6 @@ def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPR
         def do_POST(self) -> None:  # noqa: N802
             request_path = urlparse(self.path).path
             allowed_paths = {
-                "/api/plan",
                 "/api/live/estimate",
                 "/api/live/sync",
                 "/api/live/jobs",
@@ -1974,7 +1976,7 @@ def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPR
                 elif stop_match:
                     result = service.stop_live_job(stop_match.group(1))
                 else:
-                    result = service.plan(payload)
+                    raise WebInputError("接口不存在")
                 self._json(HTTPStatus.OK, result)
             except (WebInputError, TimetableDataError, ValueError) as exc:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -2046,7 +2048,7 @@ def create_server(
     data_dir: str | Path,
     *,
     host: str = "127.0.0.1",
-    port: int = 8765,
+    port: int = 8000,
     verbose: bool = False,
     static_refresh: Callable[[], dict[str, object]] | None = None,
 ) -> ThreadingHTTPServer:
@@ -2063,7 +2065,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="启动铁路行程规划 Web UI")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     return parser

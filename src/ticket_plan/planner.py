@@ -5,7 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Iterable, Sequence
 
 from .models import EndpointOption, Journey, JourneyLeg, Query, TrainService
@@ -110,28 +110,41 @@ class JourneyPlanner:
             and not query.destination_station_groups
         )
 
-        for origin in sorted(query.origins):
+        origin_events = [
+            event
+            for origin in sorted(query.origins)
             for event in self._events_between(
                 origin,
                 query.effective_departure_start,
                 query.effective_departure_end,
                 include_end=False,
-            ):
-                service = self.services[event.service_index]
-                if not query.accepts_train(service):
-                    continue
-                self._ride_and_collect(
-                    event=event,
-                    prior_legs=(),
-                    visited=frozenset({origin}),
-                    query=query,
-                    queue=queue,
-                    candidates=candidates,
-                    exact_candidates=exact_candidates,
-                    frontier=frontier,
-                    transfer_hubs=transfer_hubs,
-                    collapse_route_identity=collapse_route_identity,
-                )
+            )
+        ]
+        direct_service_keys = {
+            service.service_key
+            for event in origin_events
+            if query.accepts_train(service := self.services[event.service_index])
+            and self._service_completes_route(
+                service, event.stop_index, (), event.time, query
+            )
+        }
+        for event in origin_events:
+            service = self.services[event.service_index]
+            if not query.accepts_train(service):
+                continue
+            self._ride_and_collect(
+                event=event,
+                prior_legs=(),
+                visited=frozenset({service.stops[event.stop_index].station}),
+                query=query,
+                queue=queue,
+                candidates=candidates,
+                exact_candidates=exact_candidates,
+                frontier=frontier,
+                transfer_hubs=transfer_hubs,
+                collapse_route_identity=collapse_route_identity,
+                direct_service_keys=direct_service_keys,
+            )
 
         max_legs = query.max_transfers + 1
         while queue:
@@ -153,6 +166,8 @@ class JourneyPlanner:
                 service = self.services[event.service_index]
                 if service.service_key in label.used_services:
                     continue
+                if service.service_key in direct_service_keys:
+                    continue
                 if not query.accepts_train(service):
                     continue
                 self._ride_and_collect(
@@ -166,6 +181,7 @@ class JourneyPlanner:
                     frontier=frontier,
                     transfer_hubs=transfer_hubs,
                     collapse_route_identity=collapse_route_identity,
+                    direct_service_keys=direct_service_keys,
                 )
 
         merge_endpoints = (
@@ -173,7 +189,21 @@ class JourneyPlanner:
             and len(query.effective_destination_station_groups) == 1
         )
         merged = self._merge_equivalent(candidates) if merge_endpoints else candidates
-        selected = sorted(merged, key=Journey.rank_key)[: query.limit]
+        ranked = sorted(merged, key=Journey.rank_key)
+        selected = ranked[: query.limit]
+        if query.max_transfers and query.limit > 1:
+            direct = [journey for journey in ranked if journey.transfers == 0]
+            transfer = [journey for journey in ranked if journey.transfers > 0]
+            if direct and transfer:
+                quota = max(1, query.limit // 2)
+                selected = direct[:quota] + transfer[:quota]
+                chosen = set(selected)
+                for journey in ranked:
+                    if len(selected) >= query.limit:
+                        break
+                    if journey not in chosen:
+                        selected.append(journey)
+                        chosen.add(journey)
         return sorted(
             selected,
             key=lambda journey: (
@@ -215,6 +245,7 @@ class JourneyPlanner:
         frontier: dict[tuple[object, ...], list[tuple[datetime, datetime]]],
         transfer_hubs: frozenset[str] | None,
         collapse_route_identity: bool,
+        direct_service_keys: set[tuple[date, str]],
     ) -> None:
         service = self.services[event.service_index]
         board = service.stops[event.stop_index]
@@ -274,7 +305,7 @@ class JourneyPlanner:
 
             if len(legs) >= query.max_transfers + 1:
                 continue
-            if service_completes_route:
+            if service_completes_route or service.service_key in direct_service_keys:
                 continue
             if transfer_hubs is not None and alight.station not in transfer_hubs:
                 continue

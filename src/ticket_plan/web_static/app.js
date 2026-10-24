@@ -26,6 +26,7 @@ const state = {
   liveCatalog: [],
   placeSelectors: new Map(),
   journeys: [],
+  hasResults: false,
   activeDataset: "",
   latestStaticDataset: "",
   travelDate: "",
@@ -35,6 +36,8 @@ const state = {
   backgroundSearchActive: false,
   activeLiveJob: "",
   liveJobVersion: -1,
+  trainTypeMode: "old",
+  activeJourneyView: "direct",
 };
 
 async function request(url, options = {}) {
@@ -62,7 +65,7 @@ function updateDatasetNote(snapshot) {
   const isLive = state.metadata.source === "12306 experimental web adapter";
   $("#live-title").textContent = isLive
     ? "12306 路线快照"
-    : "本地静态时刻表";
+    : "辅助时刻表";
   $("#refresh-static-button").hidden = !IS_ANDROID_APP || isLive;
 }
 
@@ -89,12 +92,6 @@ function configureAndroidLayout() {
       window.localStorage.setItem("background-search", String(checkbox.checked));
     });
   }
-  const selectors = $(".route-selectors");
-  const queryPanel = $(".query-panel");
-  const firstField = $(".travel-date-field");
-  if (!selectors || !queryPanel || !firstField) return;
-  selectors.classList.add("android-route-selectors");
-  queryPanel.insertBefore(selectors, firstField);
 }
 
 async function refreshDatasetList(preferred = "", chooseDefaults = false) {
@@ -403,7 +400,7 @@ function validateEndpoints({ live = false } = {}) {
     throw new Error(`请至少为 ${label} 选择一个车站。`);
   }
   if (live && routeGroups.some((group) => group.length > 4)) {
-    throw new Error("12306 实时规划每个有序组最多选择 4 个车站；可改用静态数据生成。");
+    throw new Error("12306 实时规划每个有序组最多选择 4 个车站，请减少所选车站。");
   }
   return selection;
 }
@@ -420,8 +417,24 @@ function restoreEndpointGroups(originGroups, waypointGroups, destinationGroups) 
 
 function setPlanningBusy(busy) {
   $("#submit-button").disabled = busy;
-  $("#static-plan-button").disabled = busy;
   $("#refresh-static-button").disabled = busy;
+}
+
+function setTrainTypeMode(mode) {
+  if (mode !== "old" && mode !== "new") return;
+  state.trainTypeMode = mode;
+  $("#train-types-old").hidden = mode !== "old";
+  $("#train-types-new").hidden = mode !== "new";
+  document.querySelectorAll("[data-train-type-mode]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.trainTypeMode === mode));
+  });
+}
+
+function selectedTrainTypes() {
+  const selected = [...document.querySelectorAll(`#train-types-${state.trainTypeMode} input:checked`)]
+    .map((item) => item.value);
+  if (!selected.length) throw new Error("请至少选择一种车次字头。");
+  return selected;
 }
 
 function setPlanStatus(message, kind = "") {
@@ -440,7 +453,8 @@ function liveRequestPayload(selection, date) {
     destination_groups: selection.destinationGroups,
     vias: Number($("#max-transfers").value) > 0 ? [...state.via] : [],
     max_transfers: Number($("#max-transfers").value),
-    train_types: [...document.querySelectorAll("#train-types input:checked")].map((item) => item.value),
+    train_types: selectedTrainTypes(),
+    train_type_mode: state.trainTypeMode,
     departure_start: $("#departure-start").value,
     departure_end: $("#departure-end").value,
     arrival_start: $("#arrival-start").value,
@@ -470,21 +484,6 @@ async function syncFreshLiveData(selection, date, payload) {
   restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
   setPlanStatus(`已获取 ${result.service_count} 个实际车次，正在规划…`);
   return result;
-}
-
-async function loadServerStaticData(selection, date) {
-  const payload = await request("/api/datasets");
-  state.datasets = payload.datasets.filter((item) => !item.error);
-  const selected = state.datasets.find((item) => (
-    item.name === "community-gtfs-latest.json"
-  ));
-  if (!selected) {
-    throw new Error("服务器尚未准备好静态数据，请稍后重试。");
-  }
-  state.latestStaticDataset = selected.name;
-  await loadDataset(selected.name, false);
-  restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
-  state.travelDate = date;
 }
 
 async function refreshStaticNow() {
@@ -914,6 +913,26 @@ function updateTransferControls() {
   const enabled = Number($("#max-transfers").value) > 0;
   $("#via-fieldset").hidden = !enabled;
   $("#via-fieldset").disabled = !enabled;
+  if (!enabled) state.activeJourneyView = "direct";
+  updateJourneyView();
+  if (state.journeys.length) renderSortedJourneys();
+}
+
+function updateJourneyView() {
+  const enabled = Number($("#max-transfers").value) > 0;
+  $("#journey-view-switch").hidden = !enabled;
+  $("#direct-journey-count").textContent = String(state.journeys.filter((journey) => journey.transfers === 0).length);
+  $("#transfer-journey-count").textContent = String(state.journeys.filter((journey) => journey.transfers > 0).length);
+  document.querySelectorAll("[data-journey-view]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.journeyView === state.activeJourneyView));
+  });
+}
+
+function selectJourneyView(view) {
+  if (view !== "direct" && view !== "transfer") return;
+  if (view === "transfer" && Number($("#max-transfers").value) === 0) return;
+  state.activeJourneyView = view;
+  renderSortedJourneys();
 }
 
 function resetForm() {
@@ -936,6 +955,7 @@ function resetForm() {
   $("#max-transfer").value = "60";
   $("#travel-date").value = defaultTravelDate();
   document.querySelectorAll("#train-types input").forEach((item) => { item.checked = true; });
+  setTrainTypeMode("old");
   renderRouteGroupStructure();
   renderSelectors();
   clearResults();
@@ -945,6 +965,9 @@ function resetForm() {
 function clearResults() {
   stopPlanningTimer();
   state.journeys = [];
+  state.hasResults = false;
+  state.activeJourneyView = "direct";
+  updateJourneyView();
   $("#results").replaceChildren();
   $("#empty-state").hidden = false;
   $("#empty-state h3").textContent = "路线会在这里展开";
@@ -1055,49 +1078,12 @@ function planningFailed(error) {
   setPlanStatus(`规划失败：${error.message}`, "error");
 }
 
-async function planActiveDataset() {
-  const datasetStations = new Set(state.stations);
-  const selection = selectedEndpoints();
-  const routeGroups = [
-    ...selection.originGroups,
-    ...selection.waypointGroups,
-    ...selection.destinationGroups,
-  ];
-  if (!routeGroups[0].some((station) => datasetStations.has(station))) {
-    throw new Error("当前数据中没有可用的已选出发站");
-  }
-  if (!routeGroups.at(-1).some((station) => datasetStations.has(station))) {
-    throw new Error("当前数据中没有可用的已选到达站");
-  }
-  const payload = {
-    dataset: state.activeDataset,
-    date: state.travelDate,
-    origins: selection.origins,
-    destinations: selection.destinations,
-    origin_groups: selection.originGroups,
-    waypoint_groups: selection.waypointGroups,
-    destination_groups: selection.destinationGroups,
-    max_transfers: Number($("#max-transfers").value),
-    train_types: [...document.querySelectorAll("#train-types input:checked")].map((item) => item.value),
-    departure_start: $("#departure-start").value,
-    departure_end: $("#departure-end").value,
-    arrival_start: $("#arrival-start").value,
-    arrival_end: $("#arrival-end").value,
-    min_transfer: Number($("#min-transfer").value),
-    max_transfer: Number($("#max-transfer").value),
-    limit: 50,
-  };
-  const result = await request("/api/plan", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
-    body: JSON.stringify(payload),
-  });
-  renderResults(result);
-  return result;
-}
-
 async function submitPlan(event) {
   event.preventDefault();
+  state.journeys = [];
+  state.hasResults = false;
+  state.activeJourneyView = "direct";
+  updateJourneyView();
   setPlanningBusy(true);
   startPlanningDisplay("获取实时数据");
   try {
@@ -1181,46 +1167,47 @@ async function stopLiveSearch() {
   }
 }
 
-async function planWithStaticData() {
-  setPlanningBusy(true);
-  startPlanningDisplay("读取静态数据", "静态数据规划预计少于 1 分钟");
-  try {
-    const selection = validateEndpoints();
-    const travelDate = selectedTravelDate();
-    setPlanStatus("正在读取服务器维护的最新静态数据…");
-    await loadServerStaticData(selection, travelDate);
-    $("#result-count").textContent = "计算中";
-    const result = await planActiveDataset();
-    setPlanStatus(`规划完成，共找到 ${result.count} 条方案。`, "success");
-  } catch (error) {
-    planningFailed(error);
-  } finally {
-    stopPlanningTimer();
-    $("#loading-state").hidden = true;
-    setPlanningBusy(false);
-  }
-}
-
 function renderResults(result) {
+  const hadJourneys = state.journeys.length > 0;
   state.journeys = result.journeys || [];
-  $("#result-count").textContent = result.count ? `${result.count} 条可行方案` : "没有可行方案";
-  $("#result-live").textContent = result.count ? `找到 ${result.count} 条可行方案` : "没有找到满足条件的方案";
-  if (!result.count) {
-    $("#empty-state").hidden = false;
-    $("#empty-state h3").textContent = "没有匹配的行程";
-    $("#empty-state p").textContent = "可以放宽出发时间、车型或换乘限制后再试一次。";
-    return;
+  state.hasResults = true;
+  if (!hadJourneys && Number($("#max-transfers").value) > 0
+      && !state.journeys.some((journey) => journey.transfers === 0)
+      && state.journeys.some((journey) => journey.transfers > 0)) {
+    state.activeJourneyView = "transfer";
   }
-  $("#empty-state").hidden = true;
   renderSortedJourneys();
 }
 
 function renderSortedJourneys() {
   const container = $("#results");
   container.replaceChildren();
+  updateJourneyView();
+  if (!state.hasResults) return;
+  const showTransfers = Number($("#max-transfers").value) > 0
+    && state.activeJourneyView === "transfer";
+  const matching = state.journeys.filter((journey) => showTransfers
+    ? journey.transfers > 0 : journey.transfers === 0);
+  const label = showTransfers ? "中转" : "直达";
+  $("#result-count").textContent = matching.length
+    ? `${matching.length} 条${label}方案` : `没有${label}方案`;
+  $("#result-live").textContent = matching.length
+    ? `找到 ${matching.length} 条${label}方案` : `没有找到${label}方案`;
+  const empty = $("#empty-state");
+  empty.hidden = matching.length > 0;
+  if (!matching.length) {
+    $("#empty-state h3").textContent = state.journeys.length
+      ? `没有${label}行程` : "没有匹配的行程";
+    const otherAvailable = Number($("#max-transfers").value) > 0
+      && state.journeys.some((journey) => showTransfers
+        ? journey.transfers === 0 : journey.transfers > 0);
+    $("#empty-state p").textContent = otherAvailable
+      ? "可切换另一类行程查看结果。"
+      : "可以放宽出发时间、车型或换乘限制后再试一次。";
+  }
   const field = $("#result-sort-field").value;
   const direction = $("#result-sort-direction").value === "desc" ? -1 : 1;
-  const journeys = [...state.journeys].sort((left, right) => {
+  const journeys = [...matching].sort((left, right) => {
     if (field === "transfers") {
       return direction * (left.transfers - right.transfers)
         || left.departure.localeCompare(right.departure)
@@ -1503,14 +1490,20 @@ function formatCollectionTime(value) {
 $("#via-search").addEventListener("input", () => scheduleStationRender("via"));
 $("#max-transfers").addEventListener("change", updateTransferControls);
 $("#reset-button").addEventListener("click", resetForm);
-$("#static-plan-button").addEventListener("click", planWithStaticData);
+document.querySelectorAll("[data-train-type-mode]").forEach((button) => {
+  button.addEventListener("click", () => setTrainTypeMode(button.dataset.trainTypeMode));
+});
 $("#refresh-static-button").addEventListener("click", refreshStaticNow);
 $("#stop-search-button").addEventListener("click", stopLiveSearch);
 $("#result-sort-field").addEventListener("change", renderSortedJourneys);
 $("#result-sort-direction").addEventListener("change", renderSortedJourneys);
+document.querySelectorAll("[data-journey-view]").forEach((button) => {
+  button.addEventListener("click", () => selectJourneyView(button.dataset.journeyView));
+});
 $("#plan-form").addEventListener("submit", submitPlan);
 
 configureAndroidLayout();
+setTrainTypeMode("old");
 renderRouteGroupStructure();
 updateTransferControls();
 initialize();

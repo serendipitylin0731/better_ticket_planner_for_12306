@@ -92,6 +92,28 @@ class PlanningServiceTests(unittest.TestCase):
             for option in (*journey["origin_options"], *journey["destination_options"]):
                 self.assertEqual({"station", "time"}, set(option))
 
+    def test_live_result_filter_uses_selected_prefix_rules(self) -> None:
+        stops = (
+            Stop("甲城站", None, datetime(2026, 9, 20, 8)),
+            Stop("乙城站", datetime(2026, 9, 20, 9), None),
+        )
+        services = (
+            TrainService("X1", date(2026, 9, 20), stops),
+            TrainService("Q1", date(2026, 9, 20), stops),
+        )
+        payload = self.payload(
+            origins=["甲城站"], destinations=["乙城站"], max_transfers=0,
+            train_types=["OTHER"], train_type_mode="new",
+        )
+        result = self.service._plan_services(payload, services, allow_missing=False)
+        self.assertEqual(
+            [["Q1"]],
+            [[leg["train_no"] for leg in item["legs"]] for item in result["journeys"]],
+        )
+        payload["train_type_mode"] = "old"
+        result = self.service._plan_services(payload, services, allow_missing=False)
+        self.assertEqual({"X1", "Q1"}, {item["legs"][0]["train_no"] for item in result["journeys"]})
+
     def test_plans_through_unordered_origin_and_destination_groups(self) -> None:
         result = self.service.plan(
             self.payload(
@@ -1193,9 +1215,16 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn('<meta name="color-scheme" content="light dark">', body)
             self.assertNotIn("本地铁路行程规划", body)
             self.assertNotIn("数据与计算均保留在本机", body)
-            self.assertIn("static-plan-button", body)
+            self.assertNotIn("static-plan-button", body)
             self.assertIn("自动规划", body)
-            self.assertIn("用静态数据生成", body)
+            self.assertIn('id="train-types-old"', body)
+            self.assertIn('id="train-types-new" hidden', body)
+            self.assertIn('data-train-type-mode="old"', body)
+            self.assertIn('data-train-type-mode="new"', body)
+            self.assertIn('href="/train-prefix-guide.html"', body)
+            self.assertIn('class="type-row-title">高速动车', body)
+            self.assertIn('class="type-row-title">中速动车', body)
+            self.assertIn('class="type-row-title">普速列车', body)
             self.assertIn("result-sort-field", body)
             self.assertIn('<option value="transfers">换乘次数</option>', body)
             self.assertIn("搜索城市、车站或拼音", body)
@@ -1212,6 +1241,9 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn('id="via-fieldset" hidden disabled', body)
             self.assertIn('id="via-search"', body)
             self.assertIn('id="route-sequence"', body)
+            self.assertIn('id="journey-view-switch"', body)
+            self.assertIn('data-journey-view="direct"', body)
+            self.assertIn('data-journey-view="transfer"', body)
             self.assertNotIn('id="add-origin-group"', body)
             self.assertNotIn('id="add-destination-group"', body)
             self.assertNotIn('id="live-via"', body)
@@ -1219,8 +1251,9 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn('id="dataset-note"', body)
             self.assertIn('id="refresh-static-button"', body)
             self.assertIn('id="refresh-static-button" type="button" hidden', body)
-            self.assertLess(body.index('id="static-plan-button"'), body.index('class="dataset-summary"'))
             self.assertLess(body.index('class="dataset-summary"'), body.index('id="plan-status"'))
+            self.assertLess(body.index('id="plan-status"'), body.index('id="submit-button"'))
+            self.assertLess(body.index('id="background-search-option"'), body.index('id="submit-button"'))
             self.assertNotIn('id="dataset"', body)
             self.assertIn('id="travel-date"', body)
             self.assertIn('type="date"', body)
@@ -1233,6 +1266,11 @@ class HttpServerTests(unittest.TestCase):
             self.assertNotIn('class="live-source"', body)
             self.assertNotIn("0–3次换乘", body)
             self.assertLess(body.index('id="route-sequence"'), body.index('id="results-title"'))
+            self.assertLess(body.index('id="route-sequence"'), body.index('id="submit-button"'))
+            self.assertLess(body.index('id="travel-date"'), body.index('id="submit-button"'))
+            self.assertLess(body.index('id="via-fieldset"'), body.index('id="submit-button"'))
+            self.assertLess(body.index('id="submit-button"'), body.index('</aside>'))
+            self.assertLess(body.index('id="route-sequence"'), body.index('</aside>'))
             self.assertNotIn("live-origin", body)
             self.assertNotIn("origin-groups", body)
             self.assertEqual("DENY", response.headers["X-Frame-Options"])
@@ -1264,10 +1302,12 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn(".route-link::before", styles)
             self.assertIn(".route-add-waypoint", styles)
             self.assertIn(".route-index.waypoint", styles)
-            self.assertIn(".android-app .query-panel > .route-selectors { margin-top: 26px; }", styles)
+            self.assertIn(".query-panel > .route-selectors { margin-top: 24px;", styles)
+            self.assertIn(".journey-view-switch { display: inline-flex;", styles)
             self.assertIn("content-visibility: auto", styles)
             self.assertIn(".endpoint-node-station", styles)
-            self.assertIn(".secondary-button", styles)
+            self.assertIn(".type-mode-switch", styles)
+            self.assertIn(".type-row", styles)
             self.assertIn(".static-refresh-button", styles)
             self.assertIn(".plan-status", styles)
             self.assertNotIn(".live-source {", styles)
@@ -1302,15 +1342,18 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn("maximum: localDateOffset(TRAVEL_DATE_WINDOW_DAYS - 1)", script)
             self.assertIn("return travelDateRange().minimum", script)
             self.assertIn("selectedTravelDate()", script)
-            self.assertIn("规划完成，共找到 ${result.count} 条方案。", script)
+            self.assertIn("规划完成，共找到 ${result.count || 0} 条方案。", script)
             self.assertIn('state.metadata.source === "12306 experimental web adapter"', script)
             self.assertNotIn("      fresh: true,", script)
             self.assertIn("await loadLiveCatalog()", script)
             self.assertIn("/api/community/refresh", script)
             self.assertIn("refreshStaticNow", script)
             self.assertIn("!IS_ANDROID_APP || isLive", script)
-            self.assertIn("loadServerStaticData", script)
-            self.assertIn("planWithStaticData", script)
+            self.assertIn("function setTrainTypeMode(mode)", script)
+            self.assertIn("train_type_mode: state.trainTypeMode", script)
+            self.assertNotIn("loadServerStaticData", script)
+            self.assertNotIn("planWithStaticData", script)
+            self.assertNotIn('request("/api/plan"', script)
             self.assertIn("origin_groups: selection.originGroups", script)
             self.assertIn("waypoint_groups: selection.waypointGroups", script)
             self.assertIn("function addWaypointGroup(index)", script)
@@ -1359,6 +1402,13 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn("state.destinationGroups = destinationGroups.map", script)
             self.assertNotIn("result.origins.filter", script)
 
+        with urlopen(f"{self.base_url}/train-prefix-guide.html", timeout=2) as response:
+            guide = response.read().decode("utf-8")
+            self.assertIn("国铁集团公告", guide)
+            self.assertIn("旧字头", guide)
+            self.assertIn("新字头", guide)
+            self.assertIn("mp.weixin.qq.com/s/8hWVrKAJGGb3As-CMIEiMg", guide)
+
     def test_disconnected_client_does_not_raise_broken_pipe(self) -> None:
         class DisconnectedWriter:
             def write(self, content: bytes) -> None:
@@ -1377,7 +1427,7 @@ class HttpServerTests(unittest.TestCase):
 
         self.assertTrue(handler.close_connection)
 
-    def test_plan_api_end_to_end(self) -> None:
+    def test_direct_dataset_planning_api_is_closed(self) -> None:
         body = json.dumps(
             {
                 "dataset": "sample_timetable.json",
@@ -1397,13 +1447,13 @@ class HttpServerTests(unittest.TestCase):
             },
             method="POST",
         )
-        with urlopen(request, timeout=2) as response:
-            result = json.loads(response.read())
-        self.assertGreater(result["count"], 0)
+        with self.assertRaises(HTTPError) as context:
+            urlopen(request, timeout=2)
+        self.assertEqual(404, context.exception.code)
 
     def test_post_requires_local_ui_header(self) -> None:
         request = Request(
-            f"{self.base_url}/api/plan",
+            f"{self.base_url}/api/live/estimate",
             data=b"{}",
             headers={"Content-Type": "application/json"},
             method="POST",

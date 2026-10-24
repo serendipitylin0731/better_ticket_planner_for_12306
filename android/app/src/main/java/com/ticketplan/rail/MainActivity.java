@@ -2,6 +2,8 @@ package com.ticketplan.rail;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -137,7 +139,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/0.12.1");
+        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/0.13.2");
         WebView.setWebContentsDebuggingEnabled(false);
         webView.addJavascriptInterface(new PlanningBridge(), "TicketPlanAndroid");
         webView.setWebViewClient(new WebViewClient() {
@@ -145,8 +147,19 @@ public final class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
                 String host = target.getHost();
-                return !("http".equals(target.getScheme())
-                    && ("127.0.0.1".equals(host) || "localhost".equals(host)));
+                if ("http".equals(target.getScheme())
+                    && ("127.0.0.1".equals(host) || "localhost".equals(host))) {
+                    return false;
+                }
+                if ("https".equals(target.getScheme())
+                    && ("mp.weixin.qq.com".equals(host) || "news.cri.cn".equals(host))) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, target));
+                    } catch (ActivityNotFoundException ignored) {
+                        // The local guide remains available when no browser can open the source.
+                    }
+                }
+                return true;
             }
         });
         root.removeAllViews();

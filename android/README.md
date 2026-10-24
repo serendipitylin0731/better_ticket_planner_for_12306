@@ -1,11 +1,11 @@
 # Android 个人侧载包
 
-该工程将现有铁路行程规划 Web UI 和 Python 后端一起打入单个 Android APK。WebView 只访问应用进程内的 `127.0.0.1` 随机端口；APK 仅包含 `arm64-v8a`，最低 API 24，并内置当前 `output_gtfs.zip`。应用每次启动或从后台重新进入前台时都会在后台尝试更新静态数据；更新失败时继续使用内置或上次成功的数据。用户在应用可见时发起实时规划后，可由 `dataSync` 前台服务维持后台查询；进行中的通知显示 24 小时制预计完成钟点，结束时同一通知更新为成功方案数或失败原因。Android 13 及以上需要用户允许通知权限。
+该工程将现有铁路行程规划 Web UI 和 Python 后端一起打入单个 Android APK。WebView 从应用进程内的 `127.0.0.1` 随机端口加载页面；APK 仅包含 `arm64-v8a`，最低 API 24，并内置当前 `output_gtfs.zip` 供在线规划辅助使用。应用每次启动或从后台重新进入前台时都会在后台尝试更新静态数据；更新失败时继续使用内置或上次成功的数据。行程结果以 12306 查询或已缓存的实际车次为依据，不提供纯静态离线规划。用户在应用可见时发起实时规划后，可由 `dataSync` 前台服务维持后台查询；进行中的通知显示 24 小时制预计完成钟点，结束时同一通知更新为成功方案数或失败原因。Android 13 及以上需要用户允许通知权限。
 
 ## 已生成文件
 
-- `../dist/ticket-plan-hyperos-arm64-v0.12.1-debug.apk`
-- `../dist/ticket-plan-hyperos-arm64-v0.12.1-debug.apk.sha256`
+- `../dist/ticket-plan-hyperos-arm64-v0.13.2-debug.apk`
+- `../dist/ticket-plan-hyperos-arm64-v0.13.2-debug.apk.sha256`
 
 该包使用 Android 标准 debug 签名，仅用于个人手机侧载。若以后需要公开发布，应改用长期保存的 release 密钥并提高版本号。
 
