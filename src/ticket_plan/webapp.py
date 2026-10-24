@@ -51,6 +51,7 @@ LIVE_MAX_PAIRS = 24
 LIVE_MAX_VIA_STATIONS = 5
 ESTIMATED_HTTP_SECONDS = 2.0
 UNSEEN_PRIORITY_STALL_SECONDS = 60
+LIVE_PROGRESS_REPLAN_INTERVAL_SECONDS = 0.8
 STATIC_UPDATE_INTERVAL_SECONDS = 12 * 60 * 60
 STATIC_DIR = Path(__file__).with_name("web_static")
 
@@ -1716,21 +1717,41 @@ class PlanningService:
     def _run_live_job(self, job: LivePlanningJob) -> None:
         last_fingerprint = "[]"
         last_improvement_at = time_module.monotonic()
+        last_planned_at: float | None = None
+        latest_services: tuple[TrainService, ...] | None = None
+        latest_sequence = 0
+        planned_sequence = 0
 
-        def publish(services: tuple[TrainService, ...]) -> None:
-            nonlocal last_fingerprint, last_improvement_at
+        def plan_progress(services: tuple[TrainService, ...]) -> None:
+            nonlocal last_fingerprint, last_improvement_at, last_planned_at, planned_sequence
             result = self._plan_services(job.payload, services, allow_missing=True)
             fingerprint = json.dumps(
                 result.get("journeys", []), ensure_ascii=False, separators=(",", ":")
             )
+            now = time_module.monotonic()
             with job.lock:
-                job.service_count = len(services)
                 if fingerprint != last_fingerprint:
                     job.result = result
                     job.version += 1
                     last_fingerprint = fingerprint
-                    last_improvement_at = time_module.monotonic()
-                job.updated_at = time_module.monotonic()
+                    last_improvement_at = now
+                job.updated_at = now
+            last_planned_at = now
+            planned_sequence = latest_sequence
+
+        def publish(services: tuple[TrainService, ...]) -> None:
+            nonlocal latest_services, latest_sequence
+            latest_services = services
+            latest_sequence += 1
+            now = time_module.monotonic()
+            with job.lock:
+                job.service_count = len(services)
+                job.updated_at = now
+            if (
+                last_planned_at is None
+                or now - last_planned_at >= LIVE_PROGRESS_REPLAN_INTERVAL_SECONDS
+            ):
+                plan_progress(services)
 
         try:
             assert self.live_data is not None
@@ -1743,6 +1764,8 @@ class PlanningService:
                     >= UNSEEN_PRIORITY_STALL_SECONDS
                 ),
             )
+            if latest_services is not None and latest_sequence != planned_sequence:
+                plan_progress(latest_services)
             stopped = bool(synced.get("stopped")) or job.stop_event.is_set()
             with job.lock:
                 job.state = "stopped" if stopped else "complete"
@@ -1902,7 +1925,7 @@ class PlanningService:
 
 def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "TicketPlanLocal/0.13.2"
+        server_version = "TicketPlanLocal/0.13.3"
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)

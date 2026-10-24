@@ -16,6 +16,7 @@ from ticket_plan.webapp import (
     CommunityDataUpdater,
     DatasetRepository,
     LiveDataService,
+    LivePlanningJob,
     PlanningService,
     UNSEEN_PRIORITY_STALL_SECONDS,
     WebInputError,
@@ -255,6 +256,49 @@ class PlanningServiceTests(unittest.TestCase):
         self.assertGreater(job["result"]["count"], 0)
         self.assertLessEqual(job["result"]["count"], 50)
         self.assertGreater(job["version"], 0)
+
+    def test_live_job_coalesces_fast_updates_and_flushes_final_result(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                class FakeLiveData:
+                    def sync(self, payload: object, *, progress_callback: object, should_stop: object, should_prioritize_unseen: object) -> dict[str, object]:
+                        for index in range(1, len(services) + 1):
+                            progress_callback(services[:index])
+                        return {"stopped": stopped, "service_count": len(services)}
+
+                service = PlanningService(DatasetRepository(DATA_DIR), FakeLiveData())
+                job = LivePlanningJob("test", self.payload())
+                with patch("ticket_plan.webapp.time_module.monotonic", return_value=100.0):
+                    with patch.object(service, "_plan_services", wraps=service._plan_services) as planned:
+                        service._run_live_job(job)
+                self.assertEqual(2, planned.call_count)
+                self.assertEqual("stopped" if stopped else "complete", job.state)
+                self.assertEqual(len(services), job.service_count)
+                self.assertEqual(
+                    service._plan_services(self.payload(), services, allow_missing=True),
+                    job.result,
+                )
+
+    def test_live_job_replans_each_slow_update(self) -> None:
+        services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
+        clock = [100.0]
+
+        class FakeLiveData:
+            def sync(self, payload: object, *, progress_callback: object, should_stop: object, should_prioritize_unseen: object) -> dict[str, object]:
+                for index in range(1, len(services) + 1):
+                    clock[0] += 1.0
+                    progress_callback(services[:index])
+                return {"service_count": len(services)}
+
+        service = PlanningService(DatasetRepository(DATA_DIR), FakeLiveData())
+        job = LivePlanningJob("test", self.payload())
+        with patch("ticket_plan.webapp.time_module.monotonic", side_effect=lambda: clock[0]):
+            with patch.object(service, "_plan_services", wraps=service._plan_services) as planned:
+                service._run_live_job(job)
+        self.assertEqual(len(services), planned.call_count)
+        self.assertEqual("complete", job.state)
 
     def test_live_job_can_stop_and_keep_partial_results(self) -> None:
         services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
