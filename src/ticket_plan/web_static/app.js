@@ -1426,13 +1426,47 @@ document.querySelectorAll("[data-journey-view]").forEach((button) => {
 });
 $("#plan-form").addEventListener("submit", submitPlan);
 
-$(".flow-toggle").addEventListener("click", (event) => {
-  const button = event.currentTarget;
-  const paused = button.closest(".home-poster").classList.toggle("flow-paused");
-  const label = paused ? "播放线路动效" : "暂停线路动效";
-  button.setAttribute("aria-label", label);
-  button.title = label;
-});
+function startNetworkFlow() {
+  const network = $(".network-flow");
+  const routes = Array.from(network.querySelectorAll("defs path"), (path) => ({
+    id: path.id, runs: 0, active: false,
+  }));
+
+  function lightRoute(initial = false) {
+    const idle = routes.filter((route) => !route.active);
+    const fewestRuns = Math.min(...idle.map((route) => route.runs));
+    const next = idle.filter((route) => route.runs === fewestRuns);
+    const route = next[Math.floor(Math.random() * next.length)];
+    route.active = true;
+    route.runs++;
+
+    const pulse = document.createElementNS(network.namespaceURI, "g");
+    pulse.classList.add("route-pulse");
+    pulse.classList.toggle("amber", route.id === "branch-rail");
+    pulse.classList.toggle("reverse", Math.random() < 0.5);
+    const duration = 3.6 + Math.random() * 2;
+    pulse.style.setProperty("--duration", `${duration}s`);
+    const delay = initial ? -duration * (0.1 + Math.random() * 0.6) : Math.random() * 0.45;
+    pulse.style.setProperty("--delay", `${delay}s`);
+    for (const layer of ["pulse-rail", "pulse-glow", "pulse-tail", "pulse-tip"]) {
+      const use = document.createElementNS(network.namespaceURI, "use");
+      use.setAttribute("href", `#${route.id}`);
+      use.classList.add(layer);
+      pulse.append(use);
+    }
+    pulse.addEventListener("animationend", (event) => {
+      if (event.target !== pulse) return;
+      pulse.remove();
+      route.active = false;
+      lightRoute();
+    });
+    network.append(pulse);
+  }
+
+  for (let i = 0; i < 3; i++) lightRoute(true);
+}
+
+startNetworkFlow();
 window.addEventListener("hashchange", () => showPage());
 configureAndroidLayout();
 renderRouteGroupStructure();
