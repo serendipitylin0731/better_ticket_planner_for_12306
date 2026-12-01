@@ -44,8 +44,8 @@
             </defs>
           </svg>
           <div class="poster-wordmark">
-            <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-            <div><img class="poster-lettering" src="/rail-wordmark.svg" width="224" height="84" alt="轨迹"><span class="poster-description">铁路行程规划</span></div>
+            <img class="poster-lettering" src="/rail-wordmark.svg" width="224" height="84" alt="轨迹">
+            <span class="poster-description">铁路行程规划</span>
           </div>
         </div>
         <div class="page-heading">
@@ -141,7 +141,7 @@
           </div>
           <p class="plan-status" id="data-status" aria-live="polite"></p>
           <p class="field-note" id="data-note"></p>
-          <p>开发者 _serendipity · <a href="mailto:serendipity_lin@sjtu.edu.cn">联系邮箱</a></p>
+          <p>开发者 _serendipity · <button class="contact-link" id="contact-email" type="button" aria-haspopup="dialog" aria-controls="contact-dialog">联系邮箱</button></p>
         </footer>
       </section>
       <section id="page-stations" data-page="stations" aria-labelledby="picker-title" hidden>
@@ -206,6 +206,11 @@
         <a href="#journeys"><svg class="page-icon" aria-hidden="true" focusable="false"><use href="/page-icons.svg#journeys"/></svg>候选行程</a>
       </div>
     </nav>
+    <dialog id="contact-dialog" closedby="any" aria-labelledby="contact-title" aria-describedby="contact-address">
+      <h2 id="contact-title">联系邮箱</h2>
+      <p id="contact-address" dir="ltr">serendipity_lin@sjtu.edu.cn</p>
+      <form method="dialog"><button class="text-button" type="submit">关闭</button></form>
+    </dialog>
     <script src="/app.js" defer></script>
   </body>
 </html>

@@ -1425,6 +1425,7 @@ document.querySelectorAll("[data-journey-view]").forEach((button) => {
   button.addEventListener("click", () => selectJourneyView(button.dataset.journeyView));
 });
 $("#plan-form").addEventListener("submit", submitPlan);
+$("#contact-email").addEventListener("click", () => $("#contact-dialog").showModal());
 
 function startNetworkFlow() {
   const network = $(".network-flow");

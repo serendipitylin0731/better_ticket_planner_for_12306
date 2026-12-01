@@ -58,12 +58,12 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 @media (prefers-reduced-motion: reduce) {
   .network-flow { display: none; }
 }
-.poster-wordmark { position: absolute; inset-inline-start: clamp(16px, 4vw, 48px); top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: clamp(9px, 1.3vw, 16px); color: #f3f8ff; }
+.poster-wordmark {
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 6px;
+  background: radial-gradient(ellipse clamp(100px, 15vw, 165px) clamp(54px, 8vw, 80px) at center, #041221ed 20%, transparent);
+}
 .poster-lettering { display: block; width: clamp(104px, 15vw, 176px); height: auto; }
-.poster-description { display: block; margin: 6px 0 0 3px; color: #bbd0e3; font-size: clamp(12px, 1.25vw, 15px); letter-spacing: .12em; }
-.brand-mark { position: relative; width: 40px; height: 40px; border-radius: 13px; background: #122033; box-shadow: 0 0 0 1px #405771; }
-.brand-mark span:first-child { position: absolute; width: 20px; height: 3px; border-radius: 4px; background: #fff; left: 10px; top: 12px; transform: rotate(-14deg); }
-.brand-mark span:last-child { position: absolute; width: 14px; height: 3px; border-radius: 4px; background: var(--coral); right: 8px; bottom: 11px; transform: rotate(-14deg); }
+.poster-description { color: #cbddec; font-size: clamp(12px, 1.25vw, 15px); letter-spacing: .12em; }
 .menu-links { display: flex; justify-content: center; min-height: 60px; }
 .menu-links a { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1; max-width: 180px; padding: 0 6px; border-top: 3px solid transparent; color: var(--muted); text-decoration: none; font-size: 14px; }
 .menu-links a[aria-current="page"] { border-color: var(--blue); color: var(--blue-dark); font-weight: 700; }
@@ -274,7 +274,13 @@ select:hover, input:hover { border-color: #c9c4bb; }
 .transfer-wait { margin-top: 8px; color: #9b593d; font-size: 10px; }
 
 footer { padding: 18px 2px; color: var(--muted); font-size: 12px; }
-footer a { color: inherit; text-underline-offset: 3px; }
+.contact-link { padding: 8px 4px; min-height: 44px; border: 0; background: transparent; color: var(--blue-dark); text-decoration: underline; text-underline-offset: 3px; }
+#contact-dialog { width: min(320px, calc(100% - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); }
+#contact-dialog::backdrop { background: rgba(9, 19, 34, .55); }
+#contact-title { margin: 0; font-size: 18px; }
+#contact-address { margin: 16px 0 24px; overflow-wrap: anywhere; user-select: all; }
+#contact-dialog form { text-align: end; }
+#contact-dialog button { min-height: 44px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 [hidden] { display: none !important; }
 
@@ -346,8 +352,6 @@ footer a { color: inherit; text-underline-offset: 3px; }
   .leg { grid-template-columns: 57px 44px 1fr; }
 }
 @media (max-width: 420px) {
-  .home-poster::before { content: ""; position: absolute; z-index: 1; inset: 0; pointer-events: none; background: linear-gradient(90deg, #041221 0%, rgba(4,18,33,.85) 38%, transparent 62%); }
-  .poster-wordmark { z-index: 2; }
   .picker-panel { padding: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
