@@ -36,7 +36,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .planner-layout { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100vh; height: 100dvh; }
 .bottom-menu { background: var(--surface); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); }
 .shell > section { width: min(1040px, calc(100% - 48px)); margin-inline: auto; }
-.home-poster { position: relative; overflow: hidden; background: #041221; border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: clamp(18px, 3vw, 28px); }
+.home-poster { position: relative; overflow: hidden; background: #041221; border-radius: var(--radius); margin-bottom: clamp(18px, 3vw, 28px); }
 .home-poster > img { display: block; width: 100%; height: clamp(128px, 22vw, 244px); object-fit: cover; }
 .network-flow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .route-pulse { fill: none; stroke: #77dbff; stroke-linecap: round; animation: rail-light var(--duration) linear var(--delay) both; }

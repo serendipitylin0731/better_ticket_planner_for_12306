@@ -9,7 +9,7 @@ gradle_home="${GRADLE_USER_HOME:-$tool_root/gradle-home}"
 gradle_bin="$tool_root/gradle/gradle-8.11.1/bin/gradle"
 aapt2_bin="$sdk_root/build-tools/35.0.0/aapt2"
 source_apk="$project_root/android/app/build/outputs/apk/debug/app-debug.apk"
-target_apk="$project_root/dist/ticket-plan-hyperos-arm64-v1.0.0-debug.apk"
+target_apk="$project_root/dist/ticket-plan-hyperos-arm64-v1.0.1-debug.apk"
 
 for required in "$java_home/bin/java" "$gradle_bin" "$aapt2_bin"; do
     if [[ ! -x "$required" ]]; then
