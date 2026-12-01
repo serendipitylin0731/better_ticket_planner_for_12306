@@ -4,12 +4,14 @@
 
 ## 已生成文件
 
-- `../dist/ticket-plan-hyperos-arm64-v1.0.4-debug.apk`
-- `../dist/ticket-plan-hyperos-arm64-v1.0.4-debug.apk.sha256`
+- `../dist/ticket-plan-hyperos-arm64-v1.0.5-debug.apk`
+- `../dist/ticket-plan-hyperos-arm64-v1.0.5-debug.apk.sha256`
 
 该包使用 Android 标准 debug 签名，仅用于个人手机侧载。若以后需要公开发布，应改用长期保存的 release 密钥并提高版本号。
 
 ## 离线重建
+
+每次改动验证通过后直接递增版本号并打包。小更新递增修订号，较大更新递增次版本号，重大更新递增主版本号。
 
 仓库根目录的 `.android-build` 已准备好 JDK 17、Gradle 8.11.1、Android SDK 34/35 和依赖缓存时，运行：
 
