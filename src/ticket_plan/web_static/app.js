@@ -1426,6 +1426,13 @@ document.querySelectorAll("[data-journey-view]").forEach((button) => {
 });
 $("#plan-form").addEventListener("submit", submitPlan);
 
+$(".flow-toggle").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  const paused = button.closest(".home-poster").classList.toggle("flow-paused");
+  const label = paused ? "播放线路动效" : "暂停线路动效";
+  button.setAttribute("aria-label", label);
+  button.title = label;
+});
 window.addEventListener("hashchange", () => showPage());
 configureAndroidLayout();
 renderRouteGroupStructure();

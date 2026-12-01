@@ -12,12 +12,28 @@
     <main class="shell">
       <section id="page-plan" data-page="plan" aria-labelledby="plan-title">
         <div class="home-poster">
-          <img src="/rail-lines.webp"
-               srcset="/rail-lines-small.webp 720w, /rail-lines.webp 1440w"
+          <img src="/dispatch-map.webp"
+               srcset="/dispatch-map-small.webp 720w, /dispatch-map.webp 1440w"
                sizes="(max-width: 760px) calc(100vw - 28px), (max-width: 1088px) calc(100vw - 48px), 1040px"
                width="1440" height="480" fetchpriority="high"
-               alt="虚构铁路线路图，蓝、橙、青三条线路在两个换乘站交汇。">
-          <span class="brand-mark" role="img" aria-label="轨迹"><span></span><span></span><span></span></span>
+               alt="深蓝铁路调度图上，冰蓝主线与琥珀色支线连接两个换乘枢纽。">
+          <svg class="network-flow" viewBox="0 0 2172 724" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+            <defs>
+              <path id="main-rail" pathLength="100" d="M452 726 L740 616 Q793 595 824 591 C884 585 898 578 951 527 S1030 472 1088 468 L1160 467 C1210 467 1232 440 1249 404 Q1259 380 1263 378 C1301 368 1336 368 1385 362 S1450 348 1489 306 S1550 265 1590 264 H1709 Q1735 264 1753 257 Q1776 236 1807 237 H1882 C1935 237 1949 217 1985 184 S2040 158 2080 155 Q2128 151 2176 130"/>
+              <path id="branch-rail" pathLength="100" d="M1310 420 C1353 436 1384 478 1433 480 H1490 C1533 480 1554 459 1580 434 S1629 416 1652 413 C1699 408 1708 369 1730 330 Q1743 298 1753 257"/>
+            </defs>
+            <g class="route-pulse main-pulse">
+              <use href="#main-rail" class="pulse-glow"/><use href="#main-rail" class="pulse-tail"/><use href="#main-rail" class="pulse-tip"/>
+            </g>
+            <g class="route-pulse branch-pulse">
+              <use href="#branch-rail" class="pulse-glow"/><use href="#branch-rail" class="pulse-tail"/><use href="#branch-rail" class="pulse-tip"/>
+            </g>
+          </svg>
+          <div class="poster-wordmark">
+            <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+            <div><strong>轨迹</strong><span class="poster-description">铁路行程规划</span></div>
+          </div>
+          <button class="flow-toggle" type="button" aria-label="暂停线路动效" title="暂停线路动效"></button>
         </div>
         <div class="page-heading">
           <h1 class="section-title" id="plan-title" tabindex="-1"><svg class="page-icon" aria-hidden="true" focusable="false"><use href="/page-icons.svg#settings"/></svg>设置行程</h1>

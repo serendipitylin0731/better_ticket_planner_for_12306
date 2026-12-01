@@ -36,9 +36,32 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .planner-layout { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100vh; height: 100dvh; }
 .bottom-menu { background: var(--surface); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); }
 .shell > section { width: min(1040px, calc(100% - 48px)); margin-inline: auto; }
-.home-poster { position: relative; isolation: isolate; overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: clamp(18px, 3vw, 28px); }
-.home-poster img { display: block; width: 100%; height: clamp(112px, 22vw, 224px); object-fit: cover; }
-.brand-mark { position: absolute; top: 12px; left: 12px; width: 40px; height: 40px; border-radius: 13px; background: var(--ink); }
+.home-poster { position: relative; overflow: hidden; background: #041221; border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: clamp(18px, 3vw, 28px); }
+.home-poster img { display: block; width: 100%; height: clamp(128px, 22vw, 244px); object-fit: cover; }
+.network-flow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.route-pulse { fill: none; stroke: currentColor; stroke-linecap: round; }
+.main-pulse { color: #70e2ff; --duration: 7s; --delay: -2s; }
+.branch-pulse { color: #ffd181; --duration: 5.5s; --delay: -3.8s; }
+.pulse-glow { --start: 103px; --end: 3px; stroke-dasharray: 3 97; stroke-width: 20; opacity: .22; }
+.pulse-tail { --start: 102px; --end: 2px; stroke-dasharray: 2 98; stroke-width: 6; }
+.pulse-tip { --start: 100.25px; --end: .25px; stroke-dasharray: .25 99.75; stroke: white; stroke-width: 9; }
+.route-pulse use { animation: rail-travel var(--duration) linear var(--delay) infinite; }
+@keyframes rail-travel {
+  from { stroke-dashoffset: var(--start); }
+  to { stroke-dashoffset: var(--end); }
+}
+.flow-toggle { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid #426078; border-radius: 50%; background: #071b2a; color: #d7eaff; }
+.flow-toggle::before { content: ""; width: 5px; height: 10px; border-inline: 2px solid currentColor; }
+.flow-paused .route-pulse use { animation-play-state: paused; }
+.flow-paused .flow-toggle::before { width: 0; height: 0; margin-left: 2px; border: solid transparent; border-width: 6px 0 6px 9px; border-left-color: currentColor; }
+@media (prefers-reduced-motion: reduce) {
+  .network-flow, .flow-toggle { display: none; }
+  .route-pulse use { animation: none; }
+}
+.poster-wordmark { position: absolute; inset-inline-start: clamp(16px, 4vw, 48px); top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: clamp(9px, 1.3vw, 16px); color: #f3f8ff; }
+.poster-wordmark strong { display: block; font-size: clamp(26px, 4.2vw, 48px); line-height: 1.12; letter-spacing: .08em; }
+.poster-description { display: block; margin-top: 6px; color: #bbd0e3; font-size: clamp(12px, 1.25vw, 15px); letter-spacing: .12em; }
+.brand-mark { position: relative; width: 40px; height: 40px; border-radius: 13px; background: #122033; box-shadow: 0 0 0 1px #405771; }
 .brand-mark span:first-child { position: absolute; width: 20px; height: 3px; border-radius: 4px; background: #fff; left: 10px; top: 12px; transform: rotate(-14deg); }
 .brand-mark span:last-child { position: absolute; width: 14px; height: 3px; border-radius: 4px; background: var(--coral); right: 8px; bottom: 11px; transform: rotate(-14deg); }
 .menu-links { display: flex; justify-content: center; min-height: 60px; }
@@ -269,8 +292,6 @@ footer a { color: inherit; text-underline-offset: 3px; }
     --mint: #1e493f;
     --shadow: 0 24px 70px rgba(0, 0, 0, .28);
   }
-  .brand-mark { background: #31445f; }
-  .home-poster img { filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; }
   select, input[type="date"], input[type="time"], input[type="datetime-local"], input[type="number"] { background: #223149; border-color: #384b66; }
   select:hover, input:hover { border-color: #7187aa; }
   .station-search, .result-sort select { color: var(--ink); background: #1b2a40; border-color: var(--line); }
@@ -325,6 +346,8 @@ footer a { color: inherit; text-underline-offset: 3px; }
   .leg { grid-template-columns: 57px 44px 1fr; }
 }
 @media (max-width: 420px) {
+  .home-poster::before { content: ""; position: absolute; z-index: 1; inset: 0; pointer-events: none; background: linear-gradient(90deg, #041221 0%, rgba(4,18,33,.85) 38%, transparent 62%); }
+  .poster-wordmark, .flow-toggle { z-index: 2; }
   .picker-panel { padding: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
