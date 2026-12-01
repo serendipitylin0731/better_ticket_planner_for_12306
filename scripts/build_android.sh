@@ -9,7 +9,7 @@ gradle_home="${GRADLE_USER_HOME:-$tool_root/gradle-home}"
 gradle_bin="$tool_root/gradle/gradle-8.11.1/bin/gradle"
 aapt2_bin="$sdk_root/build-tools/35.0.0/aapt2"
 source_apk="$project_root/android/app/build/outputs/apk/debug/app-debug.apk"
-target_apk="$project_root/dist/ticket-plan-hyperos-arm64-v0.14.0-debug.apk"
+target_apk="$project_root/dist/ticket-plan-hyperos-arm64-v1.0.0-debug.apk"
 
 for required in "$java_home/bin/java" "$gradle_bin" "$aapt2_bin"; do
     if [[ ! -x "$required" ]]; then
@@ -33,7 +33,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 mkdir -p "$project_root/dist"
 cp "$source_apk" "$target_apk"
-sha256sum "$target_apk" > "$target_apk.sha256"
+(cd "$project_root/dist" && sha256sum "${target_apk##*/}") > "$target_apk.sha256"
 
 "$sdk_root/build-tools/35.0.0/apksigner" verify --verbose "$target_apk"
 ls -lh "$target_apk" "$target_apk.sha256"

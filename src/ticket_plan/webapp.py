@@ -1991,7 +1991,7 @@ class PlanningService:
 
 def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "TicketPlanLocal/0.14.0"
+        server_version = "TicketPlanLocal/1.0.0"
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
