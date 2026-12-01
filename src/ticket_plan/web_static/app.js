@@ -142,7 +142,6 @@ async function watchInitialStaticRefresh() {
 }
 
 function configureAndroidLayout() {
-  $(".brand").hidden = IS_ANDROID_APP;
   if (!IS_ANDROID_APP) return;
   if (window.TicketPlanAndroid) {
     const option = $("#background-search-option");

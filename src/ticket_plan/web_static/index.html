@@ -11,6 +11,13 @@
   <body class="planner-layout">
     <main class="shell">
       <section id="page-plan" data-page="plan" aria-labelledby="plan-title">
+        <header class="plan-intro">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span><strong>轨迹</strong><small lang="en">LOCAL RAIL PLANNER</small></span>
+          </div>
+          <span class="intro-track" aria-hidden="true"></span>
+        </header>
         <div class="page-heading">
           <h1 id="plan-title" tabindex="-1">设置行程</h1>
           <button class="text-button" id="reset-button" type="button">重置设置</button>
@@ -164,15 +171,9 @@
       </section>
     </main>
     <nav class="bottom-menu" aria-label="主导航">
-      <div class="nav-inner">
-        <a class="brand" href="#plan" aria-label="轨迹首页" hidden>
-          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-          <span><strong>轨迹</strong><small>LOCAL RAIL PLANNER</small></span>
-        </a>
-        <div class="menu-links">
-          <a href="#plan" aria-current="page">设置行程</a>
-          <a href="#journeys">候选行程</a>
-        </div>
+      <div class="menu-links">
+        <a href="#plan" aria-current="page">设置行程</a>
+        <a href="#journeys">候选行程</a>
       </div>
     </nav>
     <script src="/app.js" defer></script>
