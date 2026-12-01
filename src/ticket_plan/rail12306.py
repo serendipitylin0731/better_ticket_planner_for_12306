@@ -107,6 +107,18 @@ class StationCatalog:
                 result[station.code] = station
         return tuple(sorted(result.values(), key=lambda item: item.code))
 
+    def complete_city_queries(self, names: Sequence[str]) -> dict[str, tuple[str, ...]]:
+        """Collect whole cities that have a single official city query point."""
+        selected = set(names)
+        result = {}
+        for city, records in self._by_city.items():
+            if city not in selected or len(records) < 2:
+                continue
+            members = tuple(record.name for record in records)
+            if city in members and selected.issuperset(members):
+                result[city] = members
+        return result
+
     def query_points(
         self, selectors: Iterable[str], *, prefer_station: bool = False
     ) -> tuple[StationRecord, ...]:
@@ -744,6 +756,7 @@ class Rail12306Provider:
         include_next_day: bool = True,
         exact_endpoints: bool = False,
         exact_vias: bool = False,
+        endpoint_members: Mapping[str, Sequence[str]] | None = None,
         service_priority: Mapping[str, int] | None = None,
         known_service_numbers: Iterable[str] = (),
         allowed_service_numbers: Iterable[str] = (),
@@ -764,6 +777,7 @@ class Rail12306Provider:
         self.include_next_day = include_next_day
         self.exact_endpoints = exact_endpoints
         self.exact_vias = exact_vias
+        self.endpoint_members = endpoint_members or {}
         self.service_priority = dict(service_priority or {})
         self.known_service_numbers = frozenset(known_service_numbers)
         self.allowed_service_numbers = frozenset(
@@ -786,12 +800,6 @@ class Rail12306Provider:
     def load(self) -> tuple[TrainService, ...]:
         self.client.reset_metadata()
         catalog = self.client.station_catalog()
-        origins = catalog.expand_many(
-            self.origins, prefer_station=self.exact_endpoints
-        )
-        destinations = catalog.expand_many(
-            self.destinations, prefer_station=self.exact_endpoints
-        )
         vias = (
             catalog.expand_many(
                 self.via_stations, prefer_station=self.exact_vias
@@ -799,17 +807,18 @@ class Rail12306Provider:
             if self.via_stations
             else ()
         )
-        self.resolved_origins = tuple(station.name for station in origins)
-        self.resolved_destinations = tuple(station.name for station in destinations)
         self.resolved_vias = tuple(station.name for station in vias)
         self.resolved_groups = {}
         for selector in dict.fromkeys((*self.origins, *self.destinations)):
-            self.resolved_groups[selector] = tuple(
-                station.name
-                for station in catalog.expand(
-                    selector, prefer_station=self.exact_endpoints
-                )
+            self.resolved_groups[selector] = tuple(self.endpoint_members.get(selector, ())) or tuple(
+                station.name for station in catalog.expand(selector, prefer_station=self.exact_endpoints)
             )
+        self.resolved_origins = tuple(dict.fromkeys(
+            station for name in self.origins for station in self.resolved_groups[name]
+        ))
+        self.resolved_destinations = tuple(dict.fromkeys(
+            station for name in self.destinations for station in self.resolved_groups[name]
+        ))
         for selector in dict.fromkeys(self.via_stations):
             self.resolved_groups.setdefault(
                 selector,
@@ -838,6 +847,14 @@ class Rail12306Provider:
             for station in catalog.query_points(
                 self.via_stations, prefer_station=self.exact_vias
             )
+        }
+
+        allowed_codes = {
+            catalog.expand(name, prefer_station=True)[0].code: {
+                station.code for station in catalog.expand_many(members, prefer_station=True)
+            }
+            for name, members in self.endpoint_members.items()
+            if name in self.origins or name in self.destinations
         }
 
         sources = origin_codes | via_codes
@@ -873,23 +890,23 @@ class Rail12306Provider:
                     if self.exact_endpoints:
                         if (
                             source in origin_codes
-                            and reference.from_code != source
+                            and reference.from_code not in allowed_codes.get(source, (source,))
                         ):
                             continue
                         if (
                             self.exact_vias
-                            and source in via_codes
+                            and source in via_codes and source not in origin_codes
                             and reference.from_code != source
                         ):
                             continue
                         if (
                             target in destination_codes
-                            and reference.to_code != target
+                            and reference.to_code not in allowed_codes.get(target, (target,))
                         ):
                             continue
                         if (
                             self.exact_vias
-                            and target in via_codes
+                            and target in via_codes and target not in destination_codes
                             and reference.to_code != target
                         ):
                             continue

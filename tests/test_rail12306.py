@@ -485,6 +485,29 @@ class ProviderContractTests(unittest.TestCase):
         )
         client.train_stops.assert_called_once_with(exact)
 
+    def test_whole_city_query_accepts_member_station_but_keeps_other_endpoint_exact(self) -> None:
+        catalog = parse_station_names(fixture_bytes("station_name.js").decode().replace(
+            "|甲城站|", "|甲城|"
+        ))
+        members = catalog.complete_city_queries(["甲城", "甲城东站"])
+        self.assertEqual({"甲城": ("甲城", "甲城东站")}, members)
+        self.assertEqual({}, catalog.complete_city_queries(["甲城"]))
+        day = date(2026, 9, 20)
+        east = TrainReference("east", "G2", "JAB", "YBB", day)
+        outside = TrainReference("outside", "G3", "JAB", "MID", day)
+        client = Mock()
+        client.station_catalog.return_value = catalog
+        client.query_pair.return_value = (east, outside)
+        client.train_stops.side_effect = lambda ref: parse_train_stops(fixture_json("train_stops.json"), ref)
+        provider = Rail12306Provider(
+            client, travel_date=day, origins=["甲城"], destinations=["乙城站"],
+            exact_endpoints=True, endpoint_members=members,
+        )
+        provider.load()
+        client.query_pair.assert_called_once_with(day, "JAA", "YBB")
+        client.train_stops.assert_called_once_with(east)
+        self.assertEqual(set(members["甲城"]), set(provider.resolved_origins))
+
     def test_stop_details_follow_static_priority_and_publish_progress(self) -> None:
         catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
         slower = TrainReference(

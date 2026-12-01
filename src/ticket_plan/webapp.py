@@ -47,6 +47,8 @@ from .rail12306 import (
 
 MAX_REQUEST_BODY = 64 * 1024
 LIVE_MAX_PAIRS = 24
+MAX_ENDPOINT_STATIONS = 128
+QUERY_POINTS_PER_BATCH = 4
 LIVE_MAX_VIA_STATIONS = 5
 ESTIMATED_HTTP_SECONDS = 2.0
 UNSEEN_PRIORITY_STALL_SECONDS = 60
@@ -112,7 +114,7 @@ def _assert_disjoint_route_groups(
 def _request_route_groups(
     payload: Mapping[str, object],
     *,
-    max_stations: int,
+    max_waypoint_stations: int,
 ) -> tuple[
     tuple[tuple[str, ...], ...],
     tuple[tuple[str, ...], ...],
@@ -122,10 +124,10 @@ def _request_route_groups(
     """Parse A/P/B groups while retaining compatibility with legacy A/B groups."""
 
     origin_groups = _selector_groups(
-        payload, "origin_groups", "origins", "A", max_stations=max_stations
+        payload, "origin_groups", "origins", "A", max_stations=MAX_ENDPOINT_STATIONS
     )
     destination_groups = _selector_groups(
-        payload, "destination_groups", "destinations", "B", max_stations=max_stations
+        payload, "destination_groups", "destinations", "B", max_stations=MAX_ENDPOINT_STATIONS
     )
     waypoint_groups: tuple[tuple[str, ...], ...] = ()
     if "waypoint_groups" in payload:
@@ -145,7 +147,7 @@ def _request_route_groups(
             )
             if not values:
                 raise WebInputError(f"请至少选择一个P{index}途径车站")
-            if len(values) > max_stations or any(len(value) > 30 for value in values):
+            if len(values) > max_waypoint_stations or any(len(value) > 30 for value in values):
                 raise WebInputError(f"P{index}车站数量或名称长度超过限制")
             parsed.append(values)
         waypoint_groups = tuple(parsed)
@@ -439,6 +441,25 @@ class LiveDataService:
         }
         return payload
 
+    def _endpoint_queries(
+        self, groups: Sequence[tuple[str, ...]]
+    ) -> tuple[list[tuple[str, ...]], dict[str, tuple[str, ...]]]:
+        """Use one query point for a whole city, and batch individual stations."""
+        batches = []
+        city_members = {}
+        for group in groups:
+            points = group
+            if len(group) > QUERY_POINTS_PER_BATCH:
+                cities = self._client.station_catalog().complete_city_queries(group)
+                city_members.update(cities)
+                represented = {station for members in cities.values() for station in members}
+                points = tuple(name for name in group if name not in represented or name in cities)
+            batches.extend(
+                points[start:start + QUERY_POINTS_PER_BATCH]
+                for start in range(0, len(points), QUERY_POINTS_PER_BATCH)
+            )
+        return batches, city_members
+
     def sync(
         self,
         payload: object,
@@ -460,7 +481,7 @@ class LiveDataService:
                 f"乘车日期必须在 {first_date.isoformat()} 至 {last_date.isoformat()} 之间"
             )
         origin_groups, waypoint_groups, destination_groups, route_groups = (
-            _request_route_groups(payload, max_stations=4)
+            _request_route_groups(payload, max_waypoint_stations=4)
         )
         origins = _flatten_station_groups(origin_groups)
         destinations = _flatten_station_groups(destination_groups)
@@ -515,10 +536,13 @@ class LiveDataService:
                 via_station_ranks,
                 required=vias,
             )
+            origin_queries, origin_cities = self._endpoint_queries(origin_groups)
+            destination_queries, destination_cities = self._endpoint_queries(destination_groups)
+            endpoint_members = {**origin_cities, **destination_cities}
             endpoint_pairs = [
                 (origin_group, destination_group)
-                for origin_group in origin_groups
-                for destination_group in destination_groups
+                for origin_group in origin_queries
+                for destination_group in destination_queries
             ]
             static_provider_specs = [
                 (
@@ -598,6 +622,7 @@ class LiveDataService:
                     max_pairs=LIVE_MAX_PAIRS,
                     include_next_day=not allowed_services,
                     exact_endpoints=True,
+                    endpoint_members={} if allowed_services else endpoint_members,
                     exact_vias=bool(via_query),
                     service_priority=self._last_static_service_ranks,
                     known_service_numbers=self._last_static_service_numbers,
@@ -737,7 +762,7 @@ class LiveDataService:
                 f"乘车日期必须在 {first_date.isoformat()} 至 {last_date.isoformat()} 之间"
             )
         origin_groups, waypoint_groups, destination_groups, route_groups = (
-            _request_route_groups(payload, max_stations=4)
+            _request_route_groups(payload, max_waypoint_stations=4)
         )
         origins = _flatten_station_groups(origin_groups)
         destinations = _flatten_station_groups(destination_groups)
@@ -803,13 +828,16 @@ class LiveDataService:
 
         pair_requests = static_pair_count
         stop_requests = static_service_count
-        for origin_group in origin_groups:
-            for destination_group in destination_groups:
+        origin_queries, origin_cities = self._endpoint_queries(origin_groups)
+        destination_queries, destination_cities = self._endpoint_queries(destination_groups)
+        for origin_group in origin_queries:
+            for destination_group in destination_queries:
                 pair_count, stop_count = self._estimate_live_request_counts(
                     snapshot.services if snapshot is not None else (),
                     origin_group,
                     destination_group,
                     query_vias,
+                    city_members={**origin_cities, **destination_cities},
                 )
                 pair_requests += pair_count
                 stop_requests += stop_count
@@ -869,7 +897,7 @@ class LiveDataService:
         station_set = set(snapshot.stations)
         if "origin_groups" in payload or "origins" in payload:
             origin_groups, waypoint_groups, destination_groups, _ = (
-                _request_route_groups(payload, max_stations=4)
+                _request_route_groups(payload, max_waypoint_stations=4)
             )
         else:
             origin_groups = (origins,)
@@ -970,7 +998,7 @@ class LiveDataService:
         self._last_static_alias_groups = self._static_alias_groups(snapshot.services)
         station_set = set(snapshot.stations)
         origin_groups, waypoint_groups, destination_groups, route_groups = (
-            _request_route_groups(payload, max_stations=4)
+            _request_route_groups(payload, max_waypoint_stations=4)
         )
         available_origin_groups = tuple(
             frozenset(group) & station_set for group in origin_groups
@@ -1156,6 +1184,7 @@ class LiveDataService:
         origins: Sequence[str],
         destinations: Sequence[str],
         vias: Sequence[str],
+        city_members: Mapping[str, Sequence[str]] | None = None,
     ) -> tuple[int, int]:
         """Approximate uncached pair and stop-detail HTTP requests."""
 
@@ -1178,28 +1207,19 @@ class LiveDataService:
                 dated_pairs.add((0, source, target))
                 if via is not None and source == via:
                     dated_pairs.add((1, source, target))
-            stop_requests += sum(
-                LiveDataService._service_connects_any_pair(service, pairs)
-                for service in services
-            )
+            members = city_members or {}
+            origin_set = {station for name in origins for station in members.get(name, (name,))}
+            destination_set = {station for name in destinations for station in members.get(name, (name,))}
+            for service in services:
+                seen_origin = seen_via = False
+                for stop in service.stops:
+                    if ((seen_origin or seen_via) and stop.station in destination_set
+                            or seen_origin and stop.station == via):
+                        stop_requests += 1
+                        break
+                    seen_origin |= stop.station in origin_set
+                    seen_via |= stop.station == via
         return len(dated_pairs), stop_requests
-
-    @staticmethod
-    def _service_connects_any_pair(
-        service: TrainService,
-        pairs: Sequence[tuple[str, str]],
-    ) -> bool:
-        positions: dict[str, list[int]] = {}
-        for index, stop in enumerate(service.stops):
-            positions.setdefault(stop.station, []).append(index)
-        return any(
-            any(
-                source_index < target_index
-                for source_index in positions.get(source, ())
-                for target_index in positions.get(target, ())
-            )
-            for source, target in pairs
-        )
 
     def _prune_expired_data(self, today: date) -> tuple[int, int]:
         if self._last_cleanup_date == today:
@@ -1879,7 +1899,7 @@ class PlanningService:
                 raise WebInputError("所选乘车日期没有可用的静态时刻表")
             snapshot = dated
         origin_groups, waypoint_groups, destination_groups, route_groups = (
-            _request_route_groups(payload, max_stations=8)
+            _request_route_groups(payload, max_waypoint_stations=8)
         )
         snapshot_stations = set(snapshot.stations)
         available_origin_groups = tuple(
