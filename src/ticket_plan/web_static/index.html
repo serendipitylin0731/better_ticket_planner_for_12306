@@ -11,15 +11,16 @@
   <body class="planner-layout">
     <main class="shell">
       <section id="page-plan" data-page="plan" aria-labelledby="plan-title">
-        <header class="plan-intro">
-          <div class="brand">
-            <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-            <span><strong>轨迹</strong><small lang="en">LOCAL RAIL PLANNER</small></span>
-          </div>
-          <span class="intro-track" aria-hidden="true"></span>
-        </header>
+        <div class="home-poster">
+          <img src="/railway-journey.webp"
+               srcset="/railway-journey-small.webp 720w, /railway-journey.webp 1440w"
+               sizes="(max-width: 760px) calc(100vw - 28px), (max-width: 1088px) calc(100vw - 48px), 1040px"
+               width="1440" height="810" fetchpriority="high"
+               alt="银白色动车驶过山谷中的高架弯道，橙色线路沿江串起站点。">
+          <span class="brand-mark" role="img" aria-label="轨迹"><span></span><span></span><span></span></span>
+        </div>
         <div class="page-heading">
-          <h1 id="plan-title" tabindex="-1">设置行程</h1>
+          <h1 class="section-title" id="plan-title" tabindex="-1"><svg class="page-icon" aria-hidden="true" focusable="false"><use href="/page-icons.svg#settings"/></svg>设置行程</h1>
           <button class="text-button" id="reset-button" type="button">重置设置</button>
         </div>
         <form id="plan-form">
@@ -134,7 +135,7 @@
       </section>
       <section id="page-results" data-page="journeys" aria-labelledby="results-title" hidden>
         <div class="page-heading">
-          <div><h1 id="results-title" tabindex="-1">候选行程</h1><p class="field-note" id="query-summary"></p></div>
+          <div><h1 class="section-title" id="results-title" tabindex="-1"><svg class="page-icon" aria-hidden="true" focusable="false"><use href="/page-icons.svg#journeys"/></svg>候选行程</h1><p class="field-note" id="query-summary"></p></div>
           <a class="text-button" href="#plan">修改行程</a>
         </div>
         <div class="panel results-panel">
@@ -172,8 +173,8 @@
     </main>
     <nav class="bottom-menu" aria-label="主导航">
       <div class="menu-links">
-        <a href="#plan" aria-current="page">设置行程</a>
-        <a href="#journeys">候选行程</a>
+        <a href="#plan" aria-current="page"><svg class="page-icon" aria-hidden="true" focusable="false"><use href="/page-icons.svg#settings"/></svg>设置行程</a>
+        <a href="#journeys"><svg class="page-icon" aria-hidden="true" focusable="false"><use href="/page-icons.svg#journeys"/></svg>候选行程</a>
       </div>
     </nav>
     <script src="/app.js" defer></script>
