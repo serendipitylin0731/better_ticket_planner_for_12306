@@ -36,8 +36,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .planner-layout { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100vh; height: 100dvh; }
 .bottom-menu { background: var(--surface); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); }
 .shell > section { width: min(1040px, calc(100% - 48px)); margin-inline: auto; }
-.home-poster { position: relative; overflow: hidden; border-radius: var(--radius); margin-bottom: clamp(18px, 3vw, 28px); }
-.home-poster img { display: block; width: 100%; height: clamp(150px, 39vw, 328px); object-fit: cover; object-position: 50% 58%; }
+.home-poster { position: relative; isolation: isolate; overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: clamp(18px, 3vw, 28px); }
+.home-poster img { display: block; width: 100%; height: clamp(112px, 22vw, 224px); object-fit: cover; }
 .brand-mark { position: absolute; top: 12px; left: 12px; width: 40px; height: 40px; border-radius: 13px; background: var(--ink); }
 .brand-mark span:first-child { position: absolute; width: 20px; height: 3px; border-radius: 4px; background: #fff; left: 10px; top: 12px; transform: rotate(-14deg); }
 .brand-mark span:last-child { position: absolute; width: 14px; height: 3px; border-radius: 4px; background: var(--coral); right: 8px; bottom: 11px; transform: rotate(-14deg); }
@@ -270,6 +270,7 @@ footer a { color: inherit; text-underline-offset: 3px; }
     --shadow: 0 24px 70px rgba(0, 0, 0, .28);
   }
   .brand-mark { background: #31445f; }
+  .home-poster img { filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; }
   select, input[type="date"], input[type="time"], input[type="datetime-local"], input[type="number"] { background: #223149; border-color: #384b66; }
   select:hover, input:hover { border-color: #7187aa; }
   .station-search, .result-sort select { color: var(--ink); background: #1b2a40; border-color: var(--line); }
