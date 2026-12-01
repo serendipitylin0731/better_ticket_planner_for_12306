@@ -54,36 +54,14 @@
             </label>
 
             <fieldset class="field" id="train-types">
-              <legend class="field-label">车型偏好 <a class="type-help-link" href="/train-prefix-guide.html" aria-label="查看新旧车次字头说明">字头说明 ↗</a></legend>
-              <div class="type-mode-switch" role="group" aria-label="车次字头规则">
-                <button class="type-mode-button" type="button" data-train-type-mode="old" aria-pressed="true">旧字头</button>
-                <button class="type-mode-button" type="button" data-train-type-mode="new" aria-pressed="false">新字头</button>
-              </div>
-              <div class="type-grid" id="train-types-old">
-                <label><input type="checkbox" value="G" checked><span>G</span></label>
-                <label><input type="checkbox" value="D" checked><span>D</span></label>
-                <label><input type="checkbox" value="C" checked><span>C</span></label>
-                <label><input type="checkbox" value="Z" checked><span>Z</span></label>
-                <label><input type="checkbox" value="T" checked><span>T</span></label>
-                <label><input type="checkbox" value="K" checked><span>K</span></label>
-                <label class="type-other"><input type="checkbox" value="OTHER" checked><span>其他</span></label>
-              </div>
-              <div class="type-panel" id="train-types-new" hidden>
+              <legend class="field-label">车型偏好 <a class="type-help-link" href="/train-prefix-guide.html" aria-label="查看当前车次字头说明">字头说明 ↗</a></legend>
+              <div class="type-panel" id="train-types-current">
                 <div class="type-row">
-                  <span class="type-row-title">高速动车</span>
+                  <span class="type-row-title">动车高铁</span>
                   <div class="type-grid">
-                    <label><input type="checkbox" value="X" checked><span>X</span></label>
                     <label><input type="checkbox" value="G" checked><span>G</span></label>
-                    <label><input type="checkbox" value="T" checked><span>T</span></label>
-                    <label><input type="checkbox" value="K" checked><span>K</span></label>
-                  </div>
-                </div>
-                <div class="type-row">
-                  <span class="type-row-title">中速动车</span>
-                  <div class="type-grid">
                     <label><input type="checkbox" value="D" checked><span>D</span></label>
                     <label><input type="checkbox" value="C" checked><span>C</span></label>
-                    <label><input type="checkbox" value="S" checked><span>S</span></label>
                   </div>
                 </div>
                 <div class="type-row">
@@ -97,7 +75,7 @@
                   </div>
                 </div>
               </div>
-              <span class="field-note">新旧车次分批切换，请按乘车日期选择字头规则。</span>
+              <span class="field-note">普速采用已启用的新字头；动车高铁沿用现行字头。实际车次以所选日期的 12306 查询为准。</span>
             </fieldset>
 
             <section class="advanced" aria-labelledby="advanced-title">

@@ -26,11 +26,10 @@ from urllib.parse import parse_qs, urlparse
 
 from pypinyin import Style, lazy_pinyin
 
-from .gtfs import download_latest, timetable_from_archive
+from .gtfs import GtfsDataError, GtfsTimetableProvider, download_latest, timetable_from_archive
 from .models import (
     Journey,
     Query,
-    Stop,
     TrainService,
     merge_train_numbers,
     normalized_station_set,
@@ -297,6 +296,7 @@ class LiveDataService:
         self._catalog_payload: dict[str, object] | None = None
         self._last_cleanup_date: date | None = None
         self._static_repository = repository or DatasetRepository(self.data_dir)
+        self._dated_static_cache: dict[tuple[int, int, date], DatasetSnapshot] = {}
         self._transfer_snapshot: DatasetSnapshot | None = None
         self._transfer_planner: JourneyPlanner | None = None
         self._transfer_planning_date: date | None = None
@@ -316,6 +316,64 @@ class LiveDataService:
                 allow_stale=True,
             )
         )
+
+    def _static_snapshot_for_date(self, travel_date: date) -> DatasetSnapshot | None:
+        """Read the GTFS calendar for the requested day, reusing a small in-memory cache."""
+
+        archive = self.data_dir / ".cache" / "gtfs" / "output_gtfs.zip"
+        try:
+            stat = archive.stat()
+        except OSError:
+            stat = None
+        if stat is not None:
+            key = (stat.st_mtime_ns, stat.st_size, travel_date)
+            cached = self._dated_static_cache.get(key)
+            if cached is not None:
+                return cached
+            try:
+                provider = GtfsTimetableProvider(archive, service_date=travel_date)
+                services = provider.load()
+            except (GtfsDataError, OSError):
+                pass
+            else:
+                stations = tuple(sorted({stop.station for service in services for stop in service.stops}))
+                snapshot = DatasetSnapshot(
+                    name="community-gtfs-latest.json",
+                    services=services,
+                    stations=stations,
+                    groups={},
+                    dates=(travel_date.isoformat(),),
+                    metadata={"source": "community static GTFS", **provider.metadata},
+                )
+                if len(self._dated_static_cache) >= 3:
+                    self._dated_static_cache.clear()
+                self._dated_static_cache[key] = snapshot
+                return snapshot
+        try:
+            snapshot = self._static_repository.load("community-gtfs-latest.json")
+        except (OSError, ValueError, TimetableDataError):
+            return None
+        if (
+            any(service.service_date == travel_date for service in snapshot.services)
+            and all(
+                travel_date <= service.service_date <= travel_date + timedelta(days=2)
+                for service in snapshot.services
+            )
+        ):
+            return snapshot
+        return None
+
+    def _static_snapshot_for_payload(self, payload: Mapping[str, object]) -> DatasetSnapshot | None:
+        if payload.get("date") is None:
+            try:
+                return self._static_repository.load("community-gtfs-latest.json")
+            except (OSError, ValueError, TimetableDataError):
+                return None
+        try:
+            travel_date = date.fromisoformat(str(payload["date"]))
+        except ValueError:
+            return None
+        return self._static_snapshot_for_date(travel_date)
 
     def catalog(self) -> dict[str, object]:
         today = self._today()
@@ -725,12 +783,7 @@ class LiveDataService:
                 via_station_ranks,
                 required=vias,
             )
-            try:
-                snapshot = self._static_repository.load(
-                    "community-gtfs-latest.json"
-                )
-            except (OSError, ValueError, TimetableDataError):
-                snapshot = None
+            snapshot = self._static_snapshot_for_date(travel_date)
             self._last_static_journey_specs = ()
             self._last_static_train_combinations = ()
             self._static_service_priority(
@@ -799,18 +852,15 @@ class LiveDataService:
         """Return automatic hubs and static journey ranks for merged candidates."""
 
         self._last_static_service_ranks = {}
-        try:
-            snapshot = self._static_repository.load("community-gtfs-latest.json")
-        except (OSError, ValueError, TimetableDataError):
+        snapshot = self._static_snapshot_for_payload(payload)
+        if snapshot is None:
             return (), {}
         if snapshot is not self._transfer_snapshot:
             if not snapshot.services:
                 return (), {}
             self._transfer_snapshot = snapshot
             self._transfer_planner = JourneyPlanner(snapshot.services)
-            self._transfer_planning_date = min(
-                service.service_date for service in snapshot.services
-            )
+            self._transfer_planning_date = snapshot.services[0].service_date
         planner = self._transfer_planner
         planning_date = self._transfer_planning_date
         if planner is None or planning_date is None:
@@ -867,7 +917,7 @@ class LiveDataService:
                 ),
                 max_transfers=1,
                 allowed_train_types=allowed_types,
-                train_type_mode=str(payload.get("train_type_mode", "old")),
+                train_type_mode=str(payload.get("train_type_mode", "current")),
                 min_transfer=timedelta(
                     minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)
                 ),
@@ -909,9 +959,8 @@ class LiveDataService:
     ) -> dict[str, int]:
         """Rank train numbers by locally planned journey quality."""
 
-        try:
-            snapshot = self._static_repository.load("community-gtfs-latest.json")
-        except (OSError, ValueError, TimetableDataError):
+        snapshot = self._static_snapshot_for_payload(payload)
+        if snapshot is None:
             return {}
         self._last_static_service_numbers = {
             number
@@ -941,7 +990,7 @@ class LiveDataService:
         raw_types = payload.get("train_types", [])
         if not isinstance(raw_types, list):
             return {}
-        planning_date = min(service.service_date for service in snapshot.services)
+        planning_date = snapshot.services[0].service_date
         try:
             query = Query(
                 travel_date=planning_date,
@@ -956,7 +1005,7 @@ class LiveDataService:
                 allowed_train_types=frozenset(
                     str(item).strip().upper() for item in raw_types if str(item).strip()
                 ) or None,
-                train_type_mode=str(payload.get("train_type_mode", "old")),
+                train_type_mode=str(payload.get("train_type_mode", "current")),
                 min_transfer=timedelta(minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)),
                 max_transfer=timedelta(minutes=_integer(payload.get("max_transfer"), "最长换乘时间", 60)),
                 limit=50,
@@ -1579,33 +1628,6 @@ def _journey_waypoint_groups(
     return result
 
 
-def _services_for_travel_date(
-    snapshot: DatasetSnapshot, travel_date: date
-) -> tuple[TrainService, ...]:
-    if snapshot.metadata.get("source") != "community static GTFS":
-        return snapshot.services
-    rebased: list[TrainService] = []
-    for service in snapshot.services:
-        shift = travel_date - service.service_date
-        stops = tuple(
-            Stop(
-                station=stop.station,
-                arrival=stop.arrival + shift if stop.arrival is not None else None,
-                departure=stop.departure + shift if stop.departure is not None else None,
-            )
-            for stop in service.stops
-        )
-        rebased.append(
-            TrainService(
-                service.train_no,
-                travel_date,
-                stops,
-                service_id=service.service_id,
-            )
-        )
-    return tuple(rebased)
-
-
 @dataclass(slots=True)
 class LivePlanningJob:
     job_id: str
@@ -1845,6 +1867,17 @@ class PlanningService:
             travel_date = date.fromisoformat(str(payload.get("date", "")))
         except ValueError as exc:
             raise WebInputError("请选择有效日期") from exc
+        if snapshot.metadata.get("source") == "community static GTFS":
+            dated = (
+                self.live_data._static_snapshot_for_date(travel_date)
+                if self.live_data is not None
+                else snapshot
+            )
+            if dated is None or not any(
+                service.service_date == travel_date for service in dated.services
+            ):
+                raise WebInputError("所选乘车日期没有可用的静态时刻表")
+            snapshot = dated
         origin_groups, waypoint_groups, destination_groups, route_groups = (
             _request_route_groups(payload, max_stations=8)
         )
@@ -1904,7 +1937,7 @@ class PlanningService:
                 arrival_end=_date_time(payload.get("arrival_end")),
                 max_transfers=_integer(payload.get("max_transfers"), "换乘次数", 0),
                 allowed_train_types=allowed_types,
-                train_type_mode=str(payload.get("train_type_mode", "old")),
+                train_type_mode=str(payload.get("train_type_mode", "current")),
                 min_transfer=timedelta(
                     minutes=_integer(payload.get("min_transfer"), "最短换乘时间", 15)
                 ),
@@ -1915,7 +1948,7 @@ class PlanningService:
             )
         except ValueError as exc:
             raise WebInputError(str(exc)) from exc
-        services = _services_for_travel_date(snapshot, travel_date)
+        services = snapshot.services
         journeys = JourneyPlanner(services).plan(query)
         return {
             "count": len(journeys),
@@ -1938,7 +1971,7 @@ class PlanningService:
 
 def _handler_class(service: PlanningService, *, verbose: bool) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "TicketPlanLocal/0.13.4"
+        server_version = "TicketPlanLocal/0.14.0"
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)

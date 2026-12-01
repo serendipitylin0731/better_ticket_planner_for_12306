@@ -36,7 +36,6 @@ const state = {
   backgroundSearchActive: false,
   activeLiveJob: "",
   liveJobVersion: -1,
-  trainTypeMode: "old",
   activeJourneyView: "direct",
 };
 
@@ -446,18 +445,8 @@ function setPlanningBusy(busy) {
   $("#refresh-static-button").disabled = busy;
 }
 
-function setTrainTypeMode(mode) {
-  if (mode !== "old" && mode !== "new") return;
-  state.trainTypeMode = mode;
-  $("#train-types-old").hidden = mode !== "old";
-  $("#train-types-new").hidden = mode !== "new";
-  document.querySelectorAll("[data-train-type-mode]").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.trainTypeMode === mode));
-  });
-}
-
 function selectedTrainTypes() {
-  const selected = [...document.querySelectorAll(`#train-types-${state.trainTypeMode} input:checked`)]
+  const selected = [...document.querySelectorAll("#train-types-current input:checked")]
     .map((item) => item.value);
   if (!selected.length) throw new Error("请至少选择一种车次字头。");
   return selected;
@@ -480,7 +469,7 @@ function liveRequestPayload(selection, date) {
     vias: Number($("#max-transfers").value) > 0 ? [...state.via] : [],
     max_transfers: Number($("#max-transfers").value),
     train_types: selectedTrainTypes(),
-    train_type_mode: state.trainTypeMode,
+    train_type_mode: "current",
     departure_start: $("#departure-start").value,
     departure_end: $("#departure-end").value,
     arrival_start: $("#arrival-start").value,
@@ -576,7 +565,7 @@ async function loadDataset(name, chooseDefaults = false) {
 }
 
 function rebuildDatasetGroups() {
-  const stationSet = new Set(state.stations);
+  const stationSet = new Set([...state.stations, ...state.officialStationIndex.keys()]);
   const assigned = new Set();
   const groups = [];
   const addGroup = (name, stations, city = null) => {
@@ -601,7 +590,7 @@ function rebuildDatasetGroups() {
     city.stations.map((station) => station.name),
     city,
   ));
-  const remaining = state.stations.filter((station) => !assigned.has(station));
+  const remaining = [...stationSet].filter((station) => !assigned.has(station));
   if (remaining.length) addGroup("其他车站", remaining);
   groups.sort((left, right) => {
     if (left.name === "其他车站") return 1;
@@ -981,7 +970,6 @@ function resetForm() {
   $("#max-transfer").value = "60";
   $("#travel-date").value = defaultTravelDate();
   document.querySelectorAll("#train-types input").forEach((item) => { item.checked = true; });
-  setTrainTypeMode("old");
   renderRouteGroupStructure();
   renderSelectors();
   clearResults();
@@ -1516,9 +1504,6 @@ function formatCollectionTime(value) {
 $("#via-search").addEventListener("input", () => scheduleStationRender("via"));
 $("#max-transfers").addEventListener("change", updateTransferControls);
 $("#reset-button").addEventListener("click", resetForm);
-document.querySelectorAll("[data-train-type-mode]").forEach((button) => {
-  button.addEventListener("click", () => setTrainTypeMode(button.dataset.trainTypeMode));
-});
 $("#refresh-static-button").addEventListener("click", refreshStaticNow);
 $("#stop-search-button").addEventListener("click", stopLiveSearch);
 $("#result-sort-field").addEventListener("change", renderSortedJourneys);
@@ -1529,7 +1514,6 @@ document.querySelectorAll("[data-journey-view]").forEach((button) => {
 $("#plan-form").addEventListener("submit", submitPlan);
 
 configureAndroidLayout();
-setTrainTypeMode("old");
 renderRouteGroupStructure();
 updateTransferControls();
 initialize();

@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from datetime import date, datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -205,7 +206,7 @@ class PlanningServiceTests(unittest.TestCase):
                 self.payload(origins=["甲城站"], destinations=["甲城站"])
             )
 
-    def test_community_snapshot_is_rebased_to_selected_date(self) -> None:
+    def test_community_snapshot_is_not_shifted_to_another_date(self) -> None:
         source = DatasetRepository(DATA_DIR).load("sample_timetable.json")
         document = timetable_document(
             source.services,
@@ -215,21 +216,14 @@ class PlanningServiceTests(unittest.TestCase):
             path = Path(directory) / "community-gtfs-latest.json"
             path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
             service = PlanningService(DatasetRepository(directory))
-            result = service.plan(
-                self.payload(
-                    dataset=path.name,
-                    date="2026-09-22",
-                    max_transfers=0,
+            with self.assertRaisesRegex(WebInputError, "所选乘车日期没有可用"):
+                service.plan(
+                    self.payload(
+                        dataset=path.name,
+                        date="2026-09-22",
+                        max_transfers=0,
+                    )
                 )
-            )
-
-        self.assertGreater(result["count"], 0)
-        self.assertTrue(
-            all(
-                journey["departure"].startswith("2026-09-22")
-                for journey in result["journeys"]
-            )
-        )
 
     def test_live_job_publishes_current_best_results(self) -> None:
         services = DatasetRepository(DATA_DIR).load("sample_timetable.json").services
@@ -327,6 +321,60 @@ class PlanningServiceTests(unittest.TestCase):
 
 
 class LiveDataValidationTests(unittest.TestCase):
+    def test_static_advice_reads_selected_dates_gtfs_calendar(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive_path = Path(directory) / ".cache" / "gtfs" / "output_gtfs.zip"
+            archive_path.parent.mkdir(parents=True)
+            with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("stops.txt", "stop_id,stop_name\nA,甲站\nB,乙站\n")
+                archive.writestr(
+                    "trips.txt",
+                    "trip_id,service_id,trip_short_name\ntrip-g,day-29,G1\ntrip-v,day-30,V1\n",
+                )
+                archive.writestr(
+                    "calendar_dates.txt",
+                    "service_id,date,exception_type\nday-29,20261129,1\nday-30,20261130,1\n",
+                )
+                archive.writestr(
+                    "stop_times.txt",
+                    "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+                    "trip-g,08:00:00,08:00:00,A,1\ntrip-g,09:00:00,09:00:00,B,2\n"
+                    "trip-v,10:00:00,10:00:00,A,1\ntrip-v,11:00:00,11:00:00,B,2\n",
+                )
+            service = LiveDataService(directory, today=lambda: date(2026, 11, 29))
+            first = service._static_snapshot_for_date(date(2026, 11, 29))
+            second = service._static_snapshot_for_date(date(2026, 11, 30))
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            self.assertEqual(["G1"], [item.train_no for item in first.services])
+            self.assertEqual(["V1"], [item.train_no for item in second.services])
+            self.assertIs(first, service._static_snapshot_for_date(date(2026, 11, 29)))
+            ranks = service._static_service_priority(
+                {
+                    "date": "2026-11-30",
+                    "origins": ["甲站"],
+                    "destinations": ["乙站"],
+                    "train_types": ["G", "D", "C", "Z", "N", "V", "Y", "OTHER"],
+                },
+                ("甲站",),
+                ("乙站",),
+                max_transfers=0,
+            )
+            self.assertIn("V1", ranks)
+            self.assertNotIn("G1", ranks)
+
+    def test_static_advice_does_not_reuse_another_days_snapshot(self) -> None:
+        source = DatasetRepository(DATA_DIR).load("sample_timetable.json")
+        document = timetable_document(
+            source.services, metadata={"source": "community static GTFS"}
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "community-gtfs-latest.json").write_text(
+                json.dumps(document, ensure_ascii=False), encoding="utf-8"
+            )
+            service = LiveDataService(directory)
+            self.assertIsNone(service._static_snapshot_for_date(date(2026, 11, 29)))
+
     def test_live_estimate_uses_static_request_volume(self) -> None:
         source = DatasetRepository(DATA_DIR).load("sample_timetable.json")
         document = timetable_document(
@@ -1291,13 +1339,10 @@ class HttpServerTests(unittest.TestCase):
             self.assertNotIn("数据与计算均保留在本机", body)
             self.assertNotIn("static-plan-button", body)
             self.assertIn("自动规划", body)
-            self.assertIn('id="train-types-old"', body)
-            self.assertIn('id="train-types-new" hidden', body)
-            self.assertIn('data-train-type-mode="old"', body)
-            self.assertIn('data-train-type-mode="new"', body)
+            self.assertIn('id="train-types-current"', body)
+            self.assertNotIn('data-train-type-mode=', body)
             self.assertIn('href="/train-prefix-guide.html"', body)
-            self.assertIn('class="type-row-title">高速动车', body)
-            self.assertIn('class="type-row-title">中速动车', body)
+            self.assertIn('class="type-row-title">动车高铁', body)
             self.assertIn('class="type-row-title">普速列车', body)
             self.assertIn("result-sort-field", body)
             self.assertIn('<option value="transfers">换乘次数</option>', body)
@@ -1380,7 +1425,7 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn(".journey-view-switch { display: inline-flex;", styles)
             self.assertIn("content-visibility: auto", styles)
             self.assertIn(".endpoint-node-station", styles)
-            self.assertIn(".type-mode-switch", styles)
+            self.assertIn(".type-panel", styles)
             self.assertIn(".type-row", styles)
             self.assertIn(".static-refresh-button", styles)
             self.assertIn(".plan-status", styles)
@@ -1423,8 +1468,8 @@ class HttpServerTests(unittest.TestCase):
             self.assertIn("/api/community/refresh", script)
             self.assertIn("refreshStaticNow", script)
             self.assertIn("!IS_ANDROID_APP || isLive", script)
-            self.assertIn("function setTrainTypeMode(mode)", script)
-            self.assertIn("train_type_mode: state.trainTypeMode", script)
+            self.assertIn('train_type_mode: "current"', script)
+            self.assertNotIn("function setTrainTypeMode(mode)", script)
             self.assertNotIn("loadServerStaticData", script)
             self.assertNotIn("planWithStaticData", script)
             self.assertNotIn('request("/api/plan"', script)

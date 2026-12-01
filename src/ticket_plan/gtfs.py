@@ -23,11 +23,11 @@ from .providers import timetable_document
 SOURCE_REPOSITORY = "https://github.com/wensimehrp/chinese-railway-gtfs"
 LATEST_ASSET_URL = f"{SOURCE_REPOSITORY}/releases/latest/download/output_gtfs.zip"
 LICENSE_NOTICE = (
-    "上游仓库未声明数据许可证；仅供用户本地可选使用，请勿默认再分发，"
-    "公开或商业使用前请自行确认授权。"
+    "上游 GTFS 数据按 CC BY 4.0 发布；使用或再分发时请注明来源、许可及修改。"
+    "https://github.com/wensimehrp/chinese-railway-gtfs/blob/main/LICENSE"
 )
 
-MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 MAX_MEMBER_BYTES = 192 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_MEMBERS = 64
@@ -114,7 +114,7 @@ def _safe_member_map(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 def validate_gtfs_zip(path: Path) -> None:
     try:
         if path.stat().st_size > MAX_ARCHIVE_BYTES:
-            raise GtfsDataError("GTFS ZIP 超过 64 MiB 安全上限")
+            raise GtfsDataError("GTFS ZIP 超过 128 MiB 安全上限")
         with zipfile.ZipFile(path) as archive:
             members = _safe_member_map(archive)
             total_size = 0
@@ -438,7 +438,7 @@ def _copy_limited(source: BinaryIO, target: BinaryIO) -> None:
             return
         total += len(chunk)
         if total > MAX_ARCHIVE_BYTES:
-            raise GtfsDataError("下载的 GTFS ZIP 超过 64 MiB 安全上限")
+            raise GtfsDataError("下载的 GTFS ZIP 超过 128 MiB 安全上限")
         target.write(chunk)
 
 

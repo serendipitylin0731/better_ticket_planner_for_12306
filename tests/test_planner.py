@@ -222,10 +222,13 @@ class JourneyPlannerTests(unittest.TestCase):
             Stop("甲城站", None, datetime(2026, 9, 20, 8)),
             Stop("乙城站", datetime(2026, 9, 20, 9), None),
         )
-        old_other = self.query(allowed_train_types=frozenset({"OTHER"}))
+        old_other = self.query(
+            allowed_train_types=frozenset({"OTHER"}), train_type_mode="old"
+        )
         new_other = self.query(
             allowed_train_types=frozenset({"OTHER"}), train_type_mode="new"
         )
+        current_other = self.query(allowed_train_types=frozenset({"OTHER"}))
         for prefix in ("X", "S", "N", "V", "Y"):
             service = TrainService(f"{prefix}1", TRAVEL_DATE, stops)
             self.assertTrue(old_other.accepts_train(service))
@@ -236,6 +239,10 @@ class JourneyPlannerTests(unittest.TestCase):
                 ).accepts_train(service)
             )
         self.assertTrue(new_other.accepts_train(TrainService("Q1", TRAVEL_DATE, stops)))
+        for prefix in ("T", "K", "X", "S", "Q"):
+            self.assertTrue(current_other.accepts_train(TrainService(f"{prefix}1", TRAVEL_DATE, stops)))
+        for prefix in ("G", "D", "C", "Z", "N", "V", "Y"):
+            self.assertFalse(current_other.accepts_train(TrainService(f"{prefix}1", TRAVEL_DATE, stops)))
 
     def test_train_type_mode_must_be_known(self) -> None:
         with self.assertRaisesRegex(ValueError, "train_type_mode"):

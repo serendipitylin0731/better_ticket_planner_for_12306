@@ -139,7 +139,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/0.13.4");
+        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/0.14.0");
         WebView.setWebContentsDebuggingEnabled(false);
         webView.addJavascriptInterface(new PlanningBridge(), "TicketPlanAndroid");
         webView.setWebViewClient(new WebViewClient() {

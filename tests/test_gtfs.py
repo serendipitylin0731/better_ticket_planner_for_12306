@@ -278,7 +278,7 @@ class GtfsProviderTests(unittest.TestCase):
         self.assertEqual(len(services), 2)
         self.assertEqual(metadata["source"], "community static GTFS")
         self.assertEqual(len(metadata["source_sha256"]), 64)
-        self.assertIn("未声明", metadata["license_notice"])
+        self.assertIn("CC BY 4.0", metadata["license_notice"])
 
     def test_download_failure_uses_only_valid_cache(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
