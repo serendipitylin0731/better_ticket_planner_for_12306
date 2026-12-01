@@ -12,40 +12,44 @@
     <main class="shell">
       <section id="page-plan" data-page="plan" aria-labelledby="plan-title">
         <div class="home-poster">
-          <img src="/dispatch-map.webp"
-               srcset="/dispatch-map-small.webp 720w, /dispatch-map.webp 1440w"
-               sizes="(max-width: 760px) calc(100vw - 28px), (max-width: 1088px) calc(100vw - 48px), 1040px"
-               width="1440" height="480" fetchpriority="high"
-               alt="深蓝铁路调度图上，冰蓝主线与琥珀色支线连接两个换乘枢纽。">
-          <svg class="network-flow" viewBox="0 0 2172 724" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
-            <defs>
-              <path id="main-rail" pathLength="100" d="M452 726 L740 616 Q793 595 824 591 C884 585 898 578 951 527 S1030 472 1088 468 L1160 467 C1210 467 1232 440 1249 404 Q1259 380 1263 378 C1301 368 1336 368 1385 362 S1450 348 1489 306 S1550 265 1590 264 H1709 Q1735 264 1753 257 Q1776 236 1807 237 H1882 C1935 237 1949 217 1985 184 S2040 158 2080 155 Q2128 151 2176 130"/>
-              <path id="branch-rail" pathLength="100" d="M1310 420 C1353 436 1384 478 1433 480 H1490 C1533 480 1554 459 1580 434 S1629 416 1652 413 C1699 408 1708 369 1730 330 Q1743 298 1753 257"/>
-              <path id="northwest-rail" pathLength="100" d="M586 283 H970 Q1005 283 1026 263 C1061 234 1102 196 1144 196 H1193 Q1242 196 1242 156 V-4"/>
-              <path id="west-feeder" pathLength="100" d="M582 302 H922 C962 302 979 321 1015 323 H1160 C1200 323 1216 339 1234 356 L1263 378"/>
-              <path id="north-cutoff" pathLength="100" d="M1015 323 H1161 Q1180 323 1193 308 L1242 259 Q1256 246 1256 224 V-4"/>
-              <path id="west-crossover" pathLength="100" d="M1130 318 H1059 C1037 318 1038 293 1054 271 L1106 218 Q1123 200 1149 200 H1246 Q1267 200 1267 217 V292"/>
-              <path id="west-approach" pathLength="100" d="M522 363 H1136 C1169 363 1187 361 1204 354 Q1210 352 1216 341 C1236 325 1252 324 1265 324"/>
-              <path id="west-east-rail" pathLength="100" d="M519 378 H1201 C1232 378 1248 383 1263 378 C1300 371 1323 383 1375 384 H1550 Q1579 384 1597 366 L1637 327 Q1656 306 1685 306 H1713"/>
-              <path id="west-climb" pathLength="100" d="M547 590 H567 C599 590 618 529 652 529 H695 Q729 529 751 506 L829 424 Q854 395 889 395 H1076 Q1111 395 1130 414 L1158 440 Q1177 458 1207 442 Q1238 425 1251 402 L1263 378"/>
-              <path id="southwest-rail" pathLength="100" d="M594 730 Q644 679 679 679 H699 Q726 679 749 654 L773 628 Q795 606 836 606 H985 Q1011 606 1036 582 L1101 518 Q1124 493 1152 493 H1206 Q1226 493 1235 470"/>
-              <path id="south-feeder" pathLength="100" d="M698 728 L777 627 Q800 596 852 593 H986 Q1012 593 1036 568 L1099 505 Q1120 482 1153 482 H1194 C1229 482 1237 456 1241 431"/>
-              <path id="north-south-rail" pathLength="100" d="M1275 -4 V300 C1275 339 1271 355 1263 378 C1242 420 1239 440 1239 469 V728"/>
-              <path id="south-approach" pathLength="100" d="M1222 728 V553 Q1222 522 1204 504 C1193 490 1187 481 1187 467 Q1186 451 1169 444 L1134 410 Q1112 389 1081 389 H906"/>
-              <path id="northeast-rail" pathLength="100" d="M1263 378 Q1282 344 1282 311 V221 Q1282 194 1302 172 L1355 119 Q1381 94 1412 94 H1518 Q1554 94 1579 66 L1644 -4"/>
-              <path id="central-loop" pathLength="100" d="M1260 551 V511 Q1260 475 1291 457 A84 82 0 1 0 1180 361"/>
-              <path id="north-loop" pathLength="100" d="M1347 370 C1344 346 1331 326 1313 316 Q1282 290 1305 258 L1389 174 Q1410 152 1439 152 H1619 Q1654 152 1677 176 L1706 204"/>
-              <path id="upper-east-rail" pathLength="100" d="M1691 246 A63 63 0 0 1 1753 194 Q1767 195 1782 181 L1840 120 Q1860 100 1893 100 H2176"/>
-              <path id="east-straight" pathLength="100" d="M1570 253 H1694 Q1709 253 1714 240 A42 42 0 0 1 1794 250 Q1796 266 1829 266 H2176"/>
-              <path id="east-spur" pathLength="100" d="M1808 262 H1987 Q2012 262 2035 241 L2073 205 Q2092 185 2118 185 H2176"/>
-              <path id="east-lower-rail" pathLength="100" d="M1690 257 A63 63 0 0 0 1753 320 Q1770 320 1780 318 Q1787 316 1797 325 Q1814 340 1838 340 H2176"/>
-              <path id="east-siding" pathLength="100" d="M1794 319 Q1811 346 1843 346 H1971 Q2003 346 2026 368 L2053 395 Q2074 415 2104 415 H2176"/>
-              <path id="southeast-rail" pathLength="100" d="M1260 728 V616 Q1260 583 1296 583 H1381 Q1405 583 1425 565 L1461 534 Q1477 517 1503 517 H1641 Q1668 517 1688 498 L1711 476 Q1733 458 1762 458 H2176"/>
-            </defs>
-          </svg>
-          <div class="poster-wordmark">
-            <img class="poster-lettering" src="/rail-wordmark.svg" width="224" height="84" alt="轨迹">
-            <span class="poster-description">铁路行程规划</span>
+          <div class="poster-composition">
+            <div class="poster-wordmark">
+              <img class="poster-lettering" src="/rail-wordmark.svg" width="224" height="84" alt="轨迹">
+              <span class="poster-description">铁路行程规划</span>
+            </div>
+            <div class="poster-map">
+              <img src="/dispatch-map.webp"
+                   srcset="/dispatch-map-small.webp 720w, /dispatch-map.webp 1440w"
+                   sizes="(max-width: 800px) 65vw, 590px"
+                   width="1440" height="480" fetchpriority="high"
+                   alt="深蓝铁路调度图上，冰蓝主线与琥珀色支线连接两个换乘枢纽。">
+              <svg class="network-flow" viewBox="0 0 2172 724" preserveAspectRatio="xMaxYMid slice" aria-hidden="true" focusable="false">
+                <defs>
+                  <path id="main-rail" pathLength="100" d="M452 726 L740 616 Q793 595 824 591 C884 585 898 578 951 527 S1030 472 1088 468 L1160 467 C1210 467 1232 440 1249 404 Q1259 380 1263 378 C1301 368 1336 368 1385 362 S1450 348 1489 306 S1550 265 1590 264 H1709 Q1735 264 1753 257 Q1776 236 1807 237 H1882 C1935 237 1949 217 1985 184 S2040 158 2080 155 Q2128 151 2176 130"/>
+                  <path id="branch-rail" pathLength="100" d="M1310 420 C1353 436 1384 478 1433 480 H1490 C1533 480 1554 459 1580 434 S1629 416 1652 413 C1699 408 1708 369 1730 330 Q1743 298 1753 257"/>
+                  <path id="northwest-rail" pathLength="100" d="M586 283 H970 Q1005 283 1026 263 C1061 234 1102 196 1144 196 H1193 Q1242 196 1242 156 V-4"/>
+                  <path id="west-feeder" pathLength="100" d="M582 302 H922 C962 302 979 321 1015 323 H1160 C1200 323 1216 339 1234 356 L1263 378"/>
+                  <path id="north-cutoff" pathLength="100" d="M1015 323 H1161 Q1180 323 1193 308 L1242 259 Q1256 246 1256 224 V-4"/>
+                  <path id="west-crossover" pathLength="100" d="M1130 318 H1059 C1037 318 1038 293 1054 271 L1106 218 Q1123 200 1149 200 H1246 Q1267 200 1267 217 V292"/>
+                  <path id="west-approach" pathLength="100" d="M522 363 H1136 C1169 363 1187 361 1204 354 Q1210 352 1216 341 C1236 325 1252 324 1265 324"/>
+                  <path id="west-east-rail" pathLength="100" d="M519 378 H1201 C1232 378 1248 383 1263 378 C1300 371 1323 383 1375 384 H1550 Q1579 384 1597 366 L1637 327 Q1656 306 1685 306 H1713"/>
+                  <path id="west-climb" pathLength="100" d="M547 590 H567 C599 590 618 529 652 529 H695 Q729 529 751 506 L829 424 Q854 395 889 395 H1076 Q1111 395 1130 414 L1158 440 Q1177 458 1207 442 Q1238 425 1251 402 L1263 378"/>
+                  <path id="southwest-rail" pathLength="100" d="M594 730 Q644 679 679 679 H699 Q726 679 749 654 L773 628 Q795 606 836 606 H985 Q1011 606 1036 582 L1101 518 Q1124 493 1152 493 H1206 Q1226 493 1235 470"/>
+                  <path id="south-feeder" pathLength="100" d="M698 728 L777 627 Q800 596 852 593 H986 Q1012 593 1036 568 L1099 505 Q1120 482 1153 482 H1194 C1229 482 1237 456 1241 431"/>
+                  <path id="north-south-rail" pathLength="100" d="M1275 -4 V300 C1275 339 1271 355 1263 378 C1242 420 1239 440 1239 469 V728"/>
+                  <path id="south-approach" pathLength="100" d="M1222 728 V553 Q1222 522 1204 504 C1193 490 1187 481 1187 467 Q1186 451 1169 444 L1134 410 Q1112 389 1081 389 H906"/>
+                  <path id="northeast-rail" pathLength="100" d="M1263 378 Q1282 344 1282 311 V221 Q1282 194 1302 172 L1355 119 Q1381 94 1412 94 H1518 Q1554 94 1579 66 L1644 -4"/>
+                  <path id="central-loop" pathLength="100" d="M1260 551 V511 Q1260 475 1291 457 A84 82 0 1 0 1180 361"/>
+                  <path id="north-loop" pathLength="100" d="M1347 370 C1344 346 1331 326 1313 316 Q1282 290 1305 258 L1389 174 Q1410 152 1439 152 H1619 Q1654 152 1677 176 L1706 204"/>
+                  <path id="upper-east-rail" pathLength="100" d="M1691 246 A63 63 0 0 1 1753 194 Q1767 195 1782 181 L1840 120 Q1860 100 1893 100 H2176"/>
+                  <path id="east-straight" pathLength="100" d="M1570 253 H1694 Q1709 253 1714 240 A42 42 0 0 1 1794 250 Q1796 266 1829 266 H2176"/>
+                  <path id="east-spur" pathLength="100" d="M1808 262 H1987 Q2012 262 2035 241 L2073 205 Q2092 185 2118 185 H2176"/>
+                  <path id="east-lower-rail" pathLength="100" d="M1690 257 A63 63 0 0 0 1753 320 Q1770 320 1780 318 Q1787 316 1797 325 Q1814 340 1838 340 H2176"/>
+                  <path id="east-siding" pathLength="100" d="M1794 319 Q1811 346 1843 346 H1971 Q2003 346 2026 368 L2053 395 Q2074 415 2104 415 H2176"/>
+                  <path id="southeast-rail" pathLength="100" d="M1260 728 V616 Q1260 583 1296 583 H1381 Q1405 583 1425 565 L1461 534 Q1477 517 1503 517 H1641 Q1668 517 1688 498 L1711 476 Q1733 458 1762 458 H2176"/>
+                </defs>
+              </svg>
+            </div>
           </div>
         </div>
         <div class="page-heading">
