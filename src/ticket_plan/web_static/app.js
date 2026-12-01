@@ -14,7 +14,9 @@ const state = {
   groups: [],
   stationMeta: new Map(),
   stationOrder: [],
-  stationRenderFrames: new Map(),
+  pickerKind: null,
+  pickerMode: "station",
+  pickerLimit: MAX_VISIBLE_STATIONS,
   officialStationIndex: new Map(),
   metadata: {},
   origin: firstOriginGroup,
@@ -24,7 +26,6 @@ const state = {
   waypointGroups: [],
   via: new Set(),
   liveCatalog: [],
-  placeSelectors: new Map(),
   journeys: [],
   hasResults: false,
   activeDataset: "",
@@ -37,7 +38,45 @@ const state = {
   activeLiveJob: "",
   liveJobVersion: -1,
   activeJourneyView: "direct",
+  resultAllowsTransfers: false,
 };
+
+function showPage(focus = true) {
+  const pages = [...document.querySelectorAll("[data-page]")];
+  const [route, kind] = location.hash.slice(1).split("/");
+  const previousPicker = state.pickerKind;
+  let page = pages.find((item) => item.dataset.page === route) || pages[0];
+  if (route && page.dataset.page !== route) history.replaceState(null, "", "#plan");
+  if (route === "stations") {
+    const valid = routeGroupKeys().includes(kind) || (kind === "via" && !$("#via-fieldset").disabled);
+    if (valid && !$("#query-fields").disabled) enterPicker(kind);
+    else {
+      history.replaceState(null, "", "#plan");
+      page = pages[0];
+    }
+  }
+  if (page.dataset.page !== "stations") state.pickerKind = null;
+  pages.forEach((item) => { item.hidden = item !== page; });
+  const navHash = page.dataset.page === "stations" ? "#plan" : `#${page.dataset.page}`;
+  document.querySelectorAll(".menu-links a").forEach((link) => {
+    if (link.hash === navHash) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  const heading = page.querySelector("h1");
+  document.title = `${heading.textContent} · 轨迹`;
+  if (focus) {
+    if (page.dataset.page === "plan" && previousPicker) {
+      const entry = pickerEntry(previousPicker);
+      if (entry && !entry.matches(":disabled")) {
+        entry.focus({ preventScroll: true });
+        entry.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
+    heading.focus({ preventScroll: true });
+    $(".shell").scrollTop = 0;
+  }
+}
 
 async function request(url, options = {}) {
   const response = await fetch(url, options);
@@ -75,7 +114,8 @@ async function initialize() {
     await loadLiveCatalog();
     void watchInitialStaticRefresh();
   } catch (error) {
-    showNotice(error.message, true);
+    setPlanStatus(error.message, "error");
+    $("#dataset-note").textContent = "读取失败";
     $("#submit-button").disabled = true;
   }
 }
@@ -93,11 +133,7 @@ async function watchInitialStaticRefresh() {
       const metadata = latest.metadata || {};
       if (metadata.source_sha256 === state.metadata.source_sha256
         && metadata.requested_date === state.metadata.requested_date) continue;
-      const selection = selectedEndpoints();
-      const travelDate = $("#travel-date").value;
       await loadDataset(datasetName);
-      restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
-      $("#travel-date").value = travelDate;
       return;
     } catch (error) {
       // The initial refresh is best effort; keep the current usable snapshot.
@@ -106,8 +142,8 @@ async function watchInitialStaticRefresh() {
 }
 
 function configureAndroidLayout() {
+  $(".brand").hidden = IS_ANDROID_APP;
   if (!IS_ANDROID_APP) return;
-  document.body.classList.add("android-app");
   if (window.TicketPlanAndroid) {
     const option = $("#background-search-option");
     option.hidden = false;
@@ -211,170 +247,9 @@ async function loadLiveCatalog() {
     }));
     rebuildDatasetGroups();
     renderSelectors();
-    initializePlaceSelectors();
   } catch (error) {
     status.textContent = `官方目录暂不可用：${error.message}`;
     status.className = "plan-status error";
-  }
-}
-
-function initializePlaceSelectors() {
-  document.querySelectorAll(".place-combobox").forEach((root) => {
-    const kind = root.dataset.place;
-    if (state.placeSelectors.has(kind)) {
-      state.placeSelectors.get(kind).render();
-      return;
-    }
-    state.placeSelectors.set(kind, new PlaceCombobox(root));
-  });
-}
-
-class PlaceCombobox {
-  constructor(root) {
-    this.root = root;
-    this.input = root.querySelector("input");
-    this.menu = root.querySelector(".place-menu");
-    this.multiple = root.dataset.multiple === "true";
-    this.expandedCities = new Set();
-    this.activeIndex = -1;
-    this.input.addEventListener("focus", () => this.open());
-    this.input.addEventListener("input", () => { this.activeIndex = -1; this.open(); });
-    this.input.addEventListener("keydown", (event) => this.onKeydown(event));
-    document.addEventListener("pointerdown", (event) => {
-      if (!this.root.contains(event.target)) this.close();
-    });
-  }
-
-  term() {
-    const value = this.input.value;
-    const raw = this.multiple ? value.split(/[,，]/).at(-1) : value;
-    return normalizeSearch(raw || "");
-  }
-
-  open() {
-    if (!state.liveCatalog.length) return;
-    this.menu.hidden = false;
-    this.input.setAttribute("aria-expanded", "true");
-    this.render();
-  }
-
-  close() {
-    this.menu.hidden = true;
-    this.input.setAttribute("aria-expanded", "false");
-    this.activeIndex = -1;
-  }
-
-  render() {
-    if (this.menu.hidden) return;
-    const term = this.term();
-    this.menu.replaceChildren();
-    let lastInitial = null;
-    let matched = 0;
-    state.liveCatalog.forEach((city) => {
-      const cityMatch = matchesPlace(city, term);
-      const stationMatches = term
-        ? city.stations.filter((station) => matchesPlace(station, term))
-        : city.stations;
-      if (term && !cityMatch && !stationMatches.length) return;
-      matched += 1;
-      if (city.initial !== lastInitial) {
-        this.menu.append(element("div", "place-initial", city.initial));
-        lastInitial = city.initial;
-      }
-      const cityElement = element("div", "place-city");
-      const automaticallyExpanded = Boolean(term && stationMatches.length);
-      const expanded = automaticallyExpanded || this.expandedCities.has(city.name);
-      cityElement.classList.toggle("expanded", expanded);
-      const row = element("div", "place-city-row");
-      const cityChoice = this.choiceButton("城市", city.name, city.pinyin, () => this.select(city.name));
-      cityChoice.setAttribute("role", "option");
-      const expand = element("button", "place-expand", expanded ? "▴" : "▾");
-      expand.type = "button";
-      expand.setAttribute("aria-label", `${expanded ? "收起" : "展开"}${city.name}车站`);
-      expand.addEventListener("click", (event) => {
-        event.stopPropagation();
-        if (this.expandedCities.has(city.name)) this.expandedCities.delete(city.name);
-        else this.expandedCities.add(city.name);
-        this.render();
-      });
-      row.append(cityChoice, expand);
-      cityElement.append(row);
-      if (expanded) {
-        const stationList = element("div", "place-stations");
-        const visibleStations = term && !cityMatch ? stationMatches : city.stations;
-        visibleStations.forEach((station) => {
-          const stationChoice = this.choiceButton(
-            "车站",
-            station.name,
-            station.pinyin,
-            () => this.select(station.name),
-          );
-          stationChoice.setAttribute("role", "option");
-          stationList.append(stationChoice);
-        });
-        cityElement.append(stationList);
-      }
-      this.menu.append(cityElement);
-    });
-    if (!matched) this.menu.append(element("div", "place-menu-empty", "没有匹配的城市或车站"));
-    this.updateKeyboardActive();
-  }
-
-  choiceButton(tag, name, pinyin, onSelect) {
-    const button = element("button", "place-choice");
-    button.type = "button";
-    button.append(
-      element("span", `place-tag ${tag === "城市" ? "city" : "station"}`, tag),
-      element("span", "place-choice-name", name),
-      element("span", "place-choice-meta", pinyin),
-    );
-    button.addEventListener("click", onSelect);
-    return button;
-  }
-
-  select(name) {
-    if (this.multiple) {
-      const parts = this.input.value.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
-      if (parts.length && normalizeSearch(parts.at(-1)) === this.term()) parts.pop();
-      if (!parts.includes(name)) parts.push(name);
-      this.input.value = `${parts.join("，")}，`;
-      this.input.focus();
-      this.activeIndex = -1;
-      this.render();
-    } else {
-      this.input.value = name;
-      this.close();
-    }
-    this.input.dispatchEvent(new Event("change", { bubbles: true }));
-  }
-
-  onKeydown(event) {
-    if (event.key === "Escape") {
-      this.close();
-      return;
-    }
-    if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
-    if (this.menu.hidden) this.open();
-    const choices = [...this.menu.querySelectorAll(".place-choice")];
-    if (!choices.length) return;
-    if (event.key === "Enter") {
-      if (this.activeIndex >= 0) {
-        event.preventDefault();
-        choices[this.activeIndex].click();
-      }
-      return;
-    }
-    event.preventDefault();
-    const direction = event.key === "ArrowDown" ? 1 : -1;
-    this.activeIndex = (this.activeIndex + direction + choices.length) % choices.length;
-    this.updateKeyboardActive();
-    choices[this.activeIndex].scrollIntoView({ block: "nearest" });
-  }
-
-  updateKeyboardActive() {
-    const choices = [...this.menu.querySelectorAll(".place-choice")];
-    choices.forEach((choice, index) => choice.classList.toggle("keyboard-active", index === this.activeIndex));
-    if (this.activeIndex >= choices.length) this.activeIndex = -1;
   }
 }
 
@@ -387,10 +262,6 @@ function matchesPlace(item, term) {
   return [item.name, item.pinyin, item.initials]
     .filter(Boolean)
     .some((value) => normalizeSearch(value).includes(term));
-}
-
-function parsePlaces(value) {
-  return [...new Set(value.split(/[,，]/).map((item) => item.trim()).filter(Boolean))];
 }
 
 function selectedEndpoints() {
@@ -424,8 +295,8 @@ function validateEndpoints({ live = false } = {}) {
     }
     throw new Error(`请至少为 ${label} 选择一个车站。`);
   }
-  if (live && routeGroups.some((group) => group.length > 4)) {
-    throw new Error("12306 实时规划每个有序组最多选择 4 个车站，请减少所选车站。");
+  if (live && selection.waypointGroups.some((group) => group.length > 4)) {
+    throw new Error("每个途径组最多选择 4 个车站，请减少所选车站。");
   }
   return selection;
 }
@@ -441,6 +312,8 @@ function restoreEndpointGroups(originGroups, waypointGroups, destinationGroups) 
 }
 
 function setPlanningBusy(busy) {
+  $("#query-fields").disabled = busy;
+  $("#reset-button").disabled = busy;
   $("#submit-button").disabled = busy;
   $("#refresh-static-button").disabled = busy;
 }
@@ -453,7 +326,11 @@ function selectedTrainTypes() {
 }
 
 function setPlanStatus(message, kind = "") {
-  const status = $("#plan-status");
+  setStatus("#plan-status", message, kind);
+}
+
+function setStatus(selector, message, kind = "") {
+  const status = $(selector);
   status.textContent = message;
   status.className = `plan-status${kind ? ` ${kind}` : ""}`;
 }
@@ -503,11 +380,9 @@ async function syncFreshLiveData(selection, date, payload) {
 
 async function refreshStaticNow() {
   const button = $("#refresh-static-button");
-  const selection = selectedEndpoints();
-  const travelDate = $("#travel-date").value;
-  button.disabled = true;
+  setPlanningBusy(true);
   button.textContent = "更新中";
-  setPlanStatus("正在更新静态数据…");
+  setStatus("#data-status", "正在更新静态数据…");
   try {
     const result = await request("/api/community/refresh", {
       method: "POST",
@@ -515,29 +390,22 @@ async function refreshStaticNow() {
       body: "{}",
     });
     await refreshDatasetList(result.dataset, false);
-    restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
-    if (travelDate) {
-      state.travelDate = travelDate;
-      $("#travel-date").value = travelDate;
-    }
     if (result.from_cache) {
-      setPlanStatus("未获取到新数据，继续使用当前静态数据。");
+      setStatus("#data-status", "未获取到新数据，继续使用当前静态数据。");
     } else if (result.reused) {
-      setPlanStatus("静态数据已是最新版本。", "success");
+      setStatus("#data-status", "静态数据已是最新版本。", "success");
     } else {
-      setPlanStatus("静态数据更新完成。", "success");
+      setStatus("#data-status", "静态数据更新完成。", "success");
     }
   } catch (error) {
-    showNotice(error.message, true);
-    setPlanStatus(`静态数据更新失败：${error.message}`, "error");
+    setStatus("#data-status", `静态数据更新失败：${error.message}`, "error");
   } finally {
-    button.disabled = false;
+    setPlanningBusy(false);
     button.textContent = "立即更新";
   }
 }
 
 async function loadDataset(name, chooseDefaults = false) {
-  showNotice("");
   const payload = await request(`/api/stations?dataset=${encodeURIComponent(name)}`);
   state.activeDataset = name;
   state.stations = payload.stations;
@@ -548,9 +416,9 @@ async function loadDataset(name, chooseDefaults = false) {
     || payload.dates[0]
     || localDateOffset(0);
   rebuildDatasetGroups();
-  state.origin.clear();
-  state.destination.clear();
   if (chooseDefaults && state.groups.length > 1) {
+    state.origin.clear();
+    state.destination.clear();
     state.groups[0].stations.forEach((item) => state.origin.add(item));
     const destinationGroup = state.groups[1] || state.groups[0];
     destinationGroup.stations.forEach((item) => {
@@ -559,13 +427,11 @@ async function loadDataset(name, chooseDefaults = false) {
   }
   renderSelectors();
   updateDatasetNote(payload);
-  if (state.metadata.notice) {
-    showNotice(state.metadata.notice);
-  }
+  $("#data-note").textContent = state.metadata.notice || "";
 }
 
 function rebuildDatasetGroups() {
-  const stationSet = new Set([...state.stations, ...state.officialStationIndex.keys()]);
+  const stationSet = new Set(state.officialStationIndex.size ? state.officialStationIndex.keys() : state.stations);
   const assigned = new Set();
   const groups = [];
   const addGroup = (name, stations, city = null) => {
@@ -579,17 +445,17 @@ function rebuildDatasetGroups() {
     } else groups.push({ name, stations: available, city });
   };
 
-  state.datasetGroups
-    .filter((group) => group.name !== "其他车站")
-    .forEach((group) => {
-      const city = state.liveCatalog.find((item) => item.name === group.name) || null;
-      addGroup(group.name, group.stations, city);
-    });
   state.liveCatalog.forEach((city) => addGroup(
     city.name,
     city.stations.map((station) => station.name),
     city,
   ));
+  state.datasetGroups
+    .filter((group) => group.name !== "其他车站" && state.metadata.source !== "12306 experimental web adapter")
+    .forEach((group) => {
+      const city = state.liveCatalog.find((item) => item.name === group.name) || null;
+      addGroup(group.name, group.stations, city);
+    });
   const remaining = [...stationSet].filter((station) => !assigned.has(station));
   if (remaining.length) addGroup("其他车站", remaining);
   groups.sort((left, right) => {
@@ -657,9 +523,8 @@ function compareStations(left, right) {
 }
 
 function renderSelectors() {
-  routeGroupKeys().forEach((key) => renderStationOptions(key));
-  renderStationOptions("via");
-  updateCounts();
+  updateEntryLabels();
+  if (state.pickerKind) renderPickerList();
 }
 
 function routeGroupKeys() {
@@ -679,22 +544,6 @@ function selectedStationsFor(kind) {
   const match = kind.match(/^waypoint-(\d+)$/);
   if (!match) throw new Error(`未知车站组：${kind}`);
   return state.waypointGroups[Number(match[1])];
-}
-
-function stationGroupElements(kind) {
-  if (kind === "via") {
-    return {
-      search: $("#via-search"),
-      options: $("#via-stations"),
-      count: $("#via-count"),
-    };
-  }
-  const root = document.querySelector(`[data-group-key="${kind}"]`);
-  return {
-    search: root?.querySelector(".station-search"),
-    options: root?.querySelector(".station-options"),
-    count: root?.querySelector(".selection-count"),
-  };
 }
 
 function routeLinkElement(insertIndex) {
@@ -749,32 +598,15 @@ function createRouteGroupFieldset(kind, index = 0) {
       legend.append(remove);
     }
   }
-  const wrap = element("div", "station-search-wrap");
-  const search = document.createElement("input");
-  search.className = "station-search";
-  if (isOrigin) search.id = "origin-search";
-  if (isDestination) search.id = "destination-search";
-  search.type = "search";
-  search.placeholder = "搜索城市、车站或拼音";
-  search.autocomplete = "off";
-  search.addEventListener("input", () => scheduleStationRender(key));
-  const count = element("span", "selection-count", "已选 0");
-  if (isOrigin) count.id = "origin-count";
-  if (isDestination) count.id = "destination-count";
-  wrap.append(search, count);
-  const options = element("div", "station-options");
-  if (isOrigin) options.id = "origin-stations";
-  if (isDestination) options.id = "destination-stations";
-  fieldset.append(legend, wrap, options);
+  const entry = element("button", "station-entry", "选择车站");
+  entry.type = "button";
+  entry.setAttribute("aria-label", `选择${title.textContent} ${label}`);
+  entry.addEventListener("click", () => openPicker(key));
+  fieldset.append(legend, entry);
   return fieldset;
 }
 
 function renderRouteGroupStructure() {
-  const searchValues = new Map(
-    routeGroupKeys().map((key) => [key, stationGroupElements(key).search?.value || ""]),
-  );
-  state.stationRenderFrames.forEach((frame) => cancelAnimationFrame(frame));
-  state.stationRenderFrames.clear();
   const sequence = $("#route-sequence");
   const nodes = state.originGroups.map((_, index) => createRouteGroupFieldset("origin", index));
   if (state.originGroups.length > 1) {
@@ -791,10 +623,7 @@ function renderRouteGroupStructure() {
     nodes.push(createRouteGroupFieldset("destination", index));
   });
   sequence.replaceChildren(...nodes);
-  routeGroupKeys().forEach((key) => {
-    const search = stationGroupElements(key).search;
-    if (search) search.value = searchValues.get(key) || "";
-  });
+
 }
 
 function addEndpointGroup(kind) {
@@ -837,90 +666,158 @@ function removeWaypointGroup(index) {
   renderSelectors();
 }
 
-function renderStationOptions(kind) {
-  const pendingFrame = state.stationRenderFrames.get(kind);
-  if (pendingFrame !== undefined) {
-    cancelAnimationFrame(pendingFrame);
-    state.stationRenderFrames.delete(kind);
+function openPicker(kind) {
+  history.pushState({ pickerFromPlan: true }, "", `#stations/${kind}`);
+  showPage();
+}
+
+function leavePicker() {
+  if (history.state?.pickerFromPlan) history.back();
+  else location.replace("#plan");
+}
+
+function pickerEntry(kind) {
+  return kind === "via" ? $("#via-entry") : $(`[data-group-key="${kind}"] .station-entry`);
+}
+
+function pickerLimit(kind) {
+  if (kind === "via") return 3;
+  return kind.startsWith("waypoint-") ? 4 : 128;
+}
+
+function enterPicker(kind) {
+  state.pickerKind = kind;
+  state.pickerMode = "station";
+  state.pickerLimit = MAX_VISIBLE_STATIONS;
+  $("#picker-search").value = "";
+  $("#picker-title").textContent = pickerEntry(kind).getAttribute("aria-label");
+  $("#picker-modes").hidden = kind === "via" || kind.startsWith("waypoint-");
+  setPickerMode("station");
+}
+
+function setPickerMode(mode) {
+  state.pickerMode = mode;
+  document.querySelectorAll("[data-pick-mode]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.pickMode === mode));
+  });
+  resetPickerResults();
+}
+
+function resetPickerResults() {
+  state.pickerLimit = MAX_VISIBLE_STATIONS;
+  $("#picker-options").scrollTop = 0;
+  renderPickerList();
+}
+
+function updatePickedStations() {
+  const selected = selectedStationsFor(state.pickerKind);
+  $("#picker-count").textContent = `${selected.size} 站`;
+  const chips = $("#picked-stations");
+  chips.replaceChildren();
+  for (const name of selected) {
+    const chip = element("button", "station-chip", `${name} ×`);
+    chip.type = "button";
+    chip.setAttribute("aria-label", `移除${name}`);
+    chip.addEventListener("click", () => changePickerSelection([name], false));
+    chips.append(chip);
   }
-  const controls = stationGroupElements(kind);
-  if (!controls.search || !controls.options) return;
-  const container = controls.options;
-  const query = normalizeSearch(controls.search.value);
+  if (!selected.size) chips.textContent = "尚未选择";
+}
+
+function updatePickerChecks() {
+  const selected = selectedStationsFor(state.pickerKind);
+  const atLimit = selected.size >= pickerLimit(state.pickerKind);
+  for (const input of $("#picker-options").querySelectorAll("input")) {
+    const names = input.stationNames;
+    const count = names.reduce((n, name) => n + Number(selected.has(name)), 0);
+    input.checked = count === names.length;
+    input.indeterminate = count > 0 && !input.checked;
+    input.disabled = atLimit && !count;
+    input.closest("label").classList.toggle("selected", input.checked);
+  }
+}
+
+function changePickerSelection(names, checked) {
+  const kind = state.pickerKind;
   const selected = selectedStationsFor(kind);
-  const selectedStations = [...selected].sort(compareStations);
-  const matchedStations = [];
-  let hiddenMatchCount = 0;
-  state.stationOrder.forEach((station) => {
-    if (selected.has(station)) return;
-    const meta = state.stationMeta.get(station) || {};
-    if (query && !String(meta.searchText || "").includes(query)) return;
-    if (matchedStations.length < MAX_VISIBLE_STATIONS) matchedStations.push(station);
-    else hiddenMatchCount += 1;
-  });
-  const fragment = document.createDocumentFragment();
-  [...selectedStations, ...matchedStations].forEach((station) => {
-    const meta = state.stationMeta.get(station) || {};
-    const label = document.createElement("label");
-    label.className = "station-option";
-    label.classList.toggle("selected", selected.has(station));
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = selected.has(station);
-    input.disabled = kind === "via" && !input.checked && state.via.size >= 3;
-    input.addEventListener("change", () => toggleStation(kind, station, input.checked));
-    const text = document.createElement("span");
-    text.textContent = station;
-    label.append(input, text);
-    if (meta.cityName) label.append(element("small", "station-city", meta.cityName));
-    fragment.append(label);
-  });
-  if (!selectedStations.length && !matchedStations.length) {
-    fragment.append(element("p", "station-empty", "没有匹配的城市或车站"));
-  } else if (hiddenMatchCount) {
-    fragment.append(element(
-      "p",
-      "station-overflow",
-      `还有 ${hiddenMatchCount} 个匹配车站，请继续输入以缩小范围`,
-    ));
-  }
-  container.replaceChildren(fragment);
-}
-
-function scheduleStationRender(kind) {
-  const pendingFrame = state.stationRenderFrames.get(kind);
-  if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
-  state.stationRenderFrames.set(kind, requestAnimationFrame(() => {
-    state.stationRenderFrames.delete(kind);
-    renderStationOptions(kind);
-  }));
-}
-
-function toggleStation(kind, station, checked) {
-  if (kind === "via") {
-    if (checked && state.via.size >= 3) return;
-    if (checked) state.via.add(station);
-    else state.via.delete(station);
-    renderStationOptions("via");
-    updateCounts();
+  const limit = pickerLimit(kind);
+  if (checked && new Set([...selected, ...names]).size > limit) {
+    $("#picker-info").textContent = `本组最多选择 ${limit} 个车站`;
+    updatePickerChecks();
     return;
   }
-  const selected = selectedStationsFor(kind);
-  if (checked) {
-    [...state.originGroups, ...state.waypointGroups, ...state.destinationGroups].forEach((group) => {
-      if (group !== selected) group.delete(station);
-    });
-    selected.add(station);
-  } else selected.delete(station);
-  routeGroupKeys().forEach((key) => renderStationOptions(key));
-  updateCounts();
+  const otherGroups = [...state.originGroups, ...state.waypointGroups, ...state.destinationGroups]
+    .filter((group) => kind !== "via" && group !== selected);
+  for (const name of names) {
+    if (checked) {
+      otherGroups.forEach((group) => group.delete(name));
+      selected.add(name);
+    } else selected.delete(name);
+  }
+  updatePickedStations();
+  updatePickerChecks();
+  updateEntryLabels();
 }
 
-function updateCounts() {
-  routeGroupKeys().forEach((key) => {
-    const count = stationGroupElements(key).count;
-    if (count) count.textContent = `已选 ${selectedStationsFor(key).size}`;
-  });
+function renderPickerList() {
+  const kind = state.pickerKind;
+  if (!kind) return;
+  const cities = state.pickerMode === "city";
+  const query = normalizeSearch($("#picker-search").value);
+  const rows = cities
+    ? state.groups.filter((group) => group.name !== "其他车站" && matchesPlace(group.city || group, query))
+    : state.stationOrder.filter((name) => !query || state.stationMeta.get(name).searchText.includes(query));
+  const container = $("#picker-options");
+  const fragment = document.createDocumentFragment();
+  for (const row of rows.slice(0, state.pickerLimit)) {
+    const name = cities ? row.name : row;
+    const names = cities ? row.stations : [name];
+    const label = element("label", "station-option");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.stationNames = names;
+    input.addEventListener("change", () => changePickerSelection(names, input.checked));
+    label.append(input, element("span", "", name), element("small", "station-city",
+      cities ? `${names.length} 站` : state.stationMeta.get(name).cityName));
+    fragment.append(label);
+  }
+  if (rows.length > state.pickerLimit) {
+    const more = element("button", "text-button", "显示更多");
+    more.type = "button";
+    more.addEventListener("click", () => {
+      const top = container.scrollTop;
+      state.pickerLimit += MAX_VISIBLE_STATIONS;
+      renderPickerList();
+      container.scrollTop = top;
+    });
+    fragment.append(more);
+  }
+  if (!rows.length) fragment.append(element("p", "station-empty", "没有匹配项"));
+  container.replaceChildren(fragment);
+  $("#picker-info").textContent = cities
+    ? `${rows.length} 个城市 · 勾选城市可选中其全部车站`
+    : `${rows.length} 个车站 · 本组最多可选 ${pickerLimit(kind)} 站`;
+  updatePickedStations();
+  updatePickerChecks();
+}
+
+function selectionSummary(selected) {
+  const names = [...selected];
+  if (!names.length) return "选择车站";
+  if (names.length <= 3) return names.join("、");
+  const city = state.groups.find((group) => group.name !== "其他车站"
+    && group.stations.length === names.length && group.stations.every((name) => selected.has(name)));
+  return city ? `${city.name} · 全部 ${names.length} 站` : `${names.slice(0, 2).join("、")} 等 ${names.length} 站`;
+}
+
+function updateEntryLabels() {
+  for (const root of $("#route-sequence").querySelectorAll("[data-group-key]")) {
+    const kind = root.dataset.groupKey;
+    const selected = selectedStationsFor(kind);
+    root.querySelector(".station-entry").textContent = !selected.size && !kind.startsWith("waypoint-")
+      ? "选择城市或车站" : selectionSummary(selected);
+  }
+  $("#via-entry").textContent = selectionSummary(state.via);
   $("#via-count").textContent = `已选 ${state.via.size}/3`;
 }
 
@@ -928,13 +825,10 @@ function updateTransferControls() {
   const enabled = Number($("#max-transfers").value) > 0;
   $("#via-fieldset").hidden = !enabled;
   $("#via-fieldset").disabled = !enabled;
-  if (!enabled) state.activeJourneyView = "direct";
-  updateJourneyView();
-  if (state.journeys.length) renderSortedJourneys();
 }
 
 function updateJourneyView() {
-  const enabled = Number($("#max-transfers").value) > 0;
+  const enabled = state.resultAllowsTransfers;
   $("#journey-view-switch").hidden = !enabled;
   $("#direct-journey-count").textContent = String(state.journeys.filter((journey) => journey.transfers === 0).length);
   $("#transfer-journey-count").textContent = String(state.journeys.filter((journey) => journey.transfers > 0).length);
@@ -945,7 +839,7 @@ function updateJourneyView() {
 
 function selectJourneyView(view) {
   if (view !== "direct" && view !== "transfer") return;
-  if (view === "transfer" && Number($("#max-transfers").value) === 0) return;
+  if (view === "transfer" && !state.resultAllowsTransfers) return;
   state.activeJourneyView = view;
   renderSortedJourneys();
 }
@@ -957,9 +851,6 @@ function resetForm() {
   state.origin = state.originGroups[0];
   state.destination = state.destinationGroups[0];
   state.via.clear();
-  $("#origin-search").value = "";
-  $("#destination-search").value = "";
-  $("#via-search").value = "";
   $("#max-transfers").value = "0";
   updateTransferControls();
   $("#departure-start").value = "";
@@ -973,25 +864,30 @@ function resetForm() {
   renderRouteGroupStructure();
   renderSelectors();
   clearResults();
-  setPlanStatus("自动规划将重新获取 12306 所选日期的实际车次。");
+  setPlanStatus("");
 }
 
 function clearResults() {
   stopPlanningTimer();
   state.journeys = [];
   state.hasResults = false;
+  state.resultAllowsTransfers = false;
   state.activeJourneyView = "direct";
   updateJourneyView();
+  setStatus("#search-status", "");
+  showNotice("");
+  $("#query-summary").textContent = "";
+  $("#result-sort").hidden = true;
   $("#results").replaceChildren();
   $("#empty-state").hidden = false;
-  $("#empty-state h3").textContent = "路线会在这里展开";
-  $("#empty-state p").textContent = "选择两端车站并开始规划；结果可按出发时间或行程耗时升降序排列。";
+  $("#empty-state h2").textContent = "尚未规划";
+  $("#empty-state p").textContent = "选择出发和到达车站后即可查看行程。";
   $("#loading-state").hidden = true;
   $("#loading-state").classList.remove("progressive");
   $("#loading-stagnant").hidden = true;
   state.lastBestUpdateAt = 0;
   $("#stop-search-button").hidden = true;
-  $("#result-count").textContent = "尚未规划";
+  $("#result-count").textContent = "";
 }
 
 function startPlanningDisplay(label, estimateText = "首次查询预计搜索时间正在估算…", stoppable = false) {
@@ -1087,13 +983,27 @@ function stopPlanningTimer() {
 function planningFailed(error) {
   showNotice(error.message, true);
   $("#result-count").textContent = "规划失败";
-  $("#empty-state").hidden = false;
+  $("#empty-state").hidden = true;
   $("#result-live").textContent = `规划失败：${error.message}`;
   setPlanStatus(`规划失败：${error.message}`, "error");
 }
 
 async function submitPlan(event) {
   event.preventDefault();
+  if ($("#submit-button").disabled) return;
+  let livePayload;
+  try {
+    livePayload = liveRequestPayload(validateEndpoints({ live: true }), selectedTravelDate());
+  } catch (error) {
+    setPlanStatus(error.message, "error");
+    return;
+  }
+  setPlanStatus("");
+  setStatus("#search-status", "");
+  $("#query-summary").textContent = `${selectionSummary(new Set(livePayload.origins))} → ${selectionSummary(new Set(livePayload.destinations))} · ${formatDate(livePayload.date)}`;
+  $("#result-sort").hidden = true;
+  state.resultAllowsTransfers = livePayload.max_transfers > 0;
+  location.hash = "journeys";
   state.journeys = [];
   state.hasResults = false;
   state.activeJourneyView = "direct";
@@ -1101,9 +1011,6 @@ async function submitPlan(event) {
   setPlanningBusy(true);
   startPlanningDisplay("获取实时数据");
   try {
-    const selection = validateEndpoints({ live: true });
-    const travelDate = selectedTravelDate();
-    const livePayload = liveRequestPayload(selection, travelDate);
     beginBackgroundSearch();
     const estimate = await estimateLiveSearch(livePayload);
     $("#loading-estimate").textContent = `首次查询预计搜索时间约 ${estimate.estimated_minutes} 分钟`;
@@ -1122,7 +1029,7 @@ async function submitPlan(event) {
     let job = started;
     while (job.state === "running") {
       job = await request(`/api/live/jobs/${encodeURIComponent(state.activeLiveJob)}`);
-      setPlanStatus(`正在规划，已获取 ${job.service_count} 个实际车次…`);
+      setStatus("#search-status", `正在规划，已获取 ${job.service_count} 个实际车次…`);
       if (job.version !== state.liveJobVersion) {
         state.liveJobVersion = job.version;
         if (job.version > 0) markBestJourneysUpdated();
@@ -1136,15 +1043,14 @@ async function submitPlan(event) {
     renderResults(result);
     if (job.state === "failed") throw new Error(job.error || "实时规划失败");
     if (job.state === "stopped") {
-      setPlanStatus(`已停止搜索，保留当前最优 ${result.count || 0} 条方案。`, "success");
+      setStatus("#search-status", `已停止搜索，保留当前最优 ${result.count || 0} 条方案。`, "success");
       cancelBackgroundSearch();
     } else {
       if (job.dataset) {
         await refreshDatasetList(job.dataset, false);
-        restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
         renderResults(result);
       }
-      setPlanStatus(`规划完成，共找到 ${result.count || 0} 条方案。`, "success");
+      setStatus("#search-status", `规划完成，共找到 ${result.count || 0} 条方案。`, "success");
       completeBackgroundSearch(result.count || 0);
     }
   } catch (error) {
@@ -1173,7 +1079,7 @@ async function stopLiveSearch() {
       headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
       body: "{}",
     });
-    setPlanStatus("正在停止后续请求，并保留当前最优方案…");
+    setStatus("#search-status", "正在停止后续请求，并保留当前最优方案…");
   } catch (error) {
     button.disabled = false;
     button.textContent = "停止搜索并保留当前结果";
@@ -1185,7 +1091,7 @@ function renderResults(result) {
   const hadJourneys = state.journeys.length > 0;
   state.journeys = result.journeys || [];
   state.hasResults = true;
-  if (!hadJourneys && Number($("#max-transfers").value) > 0
+  if (!hadJourneys && state.resultAllowsTransfers
       && !state.journeys.some((journey) => journey.transfers === 0)
       && state.journeys.some((journey) => journey.transfers > 0)) {
     state.activeJourneyView = "transfer";
@@ -1198,7 +1104,8 @@ function renderSortedJourneys() {
   container.replaceChildren();
   updateJourneyView();
   if (!state.hasResults) return;
-  const showTransfers = Number($("#max-transfers").value) > 0
+  $("#result-sort").hidden = !state.journeys.length;
+  const showTransfers = state.resultAllowsTransfers
     && state.activeJourneyView === "transfer";
   const matching = state.journeys.filter((journey) => showTransfers
     ? journey.transfers > 0 : journey.transfers === 0);
@@ -1210,9 +1117,9 @@ function renderSortedJourneys() {
   const empty = $("#empty-state");
   empty.hidden = matching.length > 0;
   if (!matching.length) {
-    $("#empty-state h3").textContent = state.journeys.length
+    $("#empty-state h2").textContent = state.journeys.length
       ? `没有${label}行程` : "没有匹配的行程";
-    const otherAvailable = Number($("#max-transfers").value) > 0
+    const otherAvailable = state.resultAllowsTransfers
       && state.journeys.some((journey) => showTransfers
         ? journey.transfers === 0 : journey.transfers > 0);
     $("#empty-state p").textContent = otherAvailable
@@ -1501,7 +1408,14 @@ function formatCollectionTime(value) {
   }).format(parsed);
 }
 
-$("#via-search").addEventListener("input", () => scheduleStationRender("via"));
+$("#via-entry").setAttribute("aria-label", "选择候选换乘车站");
+$("#via-entry").addEventListener("click", () => openPicker("via"));
+$("#picker-back").addEventListener("click", leavePicker);
+$("#picker-done").addEventListener("click", leavePicker);
+$("#picker-search").addEventListener("input", resetPickerResults);
+document.querySelectorAll("[data-pick-mode]").forEach((button) => {
+  button.addEventListener("click", () => setPickerMode(button.dataset.pickMode));
+});
 $("#max-transfers").addEventListener("change", updateTransferControls);
 $("#reset-button").addEventListener("click", resetForm);
 $("#refresh-static-button").addEventListener("click", refreshStaticNow);
@@ -1513,7 +1427,9 @@ document.querySelectorAll("[data-journey-view]").forEach((button) => {
 });
 $("#plan-form").addEventListener("submit", submitPlan);
 
+window.addEventListener("hashchange", () => showPage());
 configureAndroidLayout();
 renderRouteGroupStructure();
 updateTransferControls();
+showPage(false);
 initialize();

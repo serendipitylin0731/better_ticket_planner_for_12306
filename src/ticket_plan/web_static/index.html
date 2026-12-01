@@ -8,159 +8,173 @@
     <title>轨迹 · 铁路行程规划</title>
     <link rel="stylesheet" href="/styles.css">
   </head>
-  <body>
-    <header class="topbar">
-      <a class="brand" href="#" aria-label="轨迹首页">
-        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-        <span><strong>轨迹</strong><small>LOCAL RAIL PLANNER</small></span>
-      </a>
-    </header>
-
+  <body class="planner-layout">
     <main class="shell">
-      <section class="intro">
-        <p class="eyebrow">LOCAL-FIRST · PRIVATE · FAST</p>
-        <h1>把复杂换乘，整理成<br><em>一眼可懂</em><br>的旅程。</h1>
-        <p class="intro-copy">搜索直达与换乘方案，更便捷出行</p>
-      </section>
+      <section id="page-plan" data-page="plan" aria-labelledby="plan-title">
+        <div class="page-heading">
+          <h1 id="plan-title" tabindex="-1">设置行程</h1>
+          <button class="text-button" id="reset-button" type="button">重置设置</button>
+        </div>
+        <form id="plan-form">
+          <fieldset class="query-fields" id="query-fields" aria-labelledby="plan-title">
+            <div class="settings-grid">
+              <section class="panel query-panel" aria-labelledby="stations-title">
+                <h2 id="stations-title">车站与日期</h2>
+                <div class="route-selectors" id="route-sequence"></div>
+                <label class="field travel-date-field" for="travel-date">
+                  <span class="field-label">乘车日期</span>
+                  <input id="travel-date" type="date" required>
+                  <span class="field-note" id="travel-date-note">可选择今天起 15 天内的日期</span>
+                </label>
+              </section>
+              <section class="panel preferences" aria-labelledby="preferences-title">
+                <h2 id="preferences-title">乘车条件</h2>
+                <label class="field" for="max-transfers">
+                  <span class="field-label">最多换乘</span>
+                  <select id="max-transfers">
+                    <option value="0" selected>0 次（仅直达）</option>
+                    <option value="1">1 次</option>
+                    <option value="2">2 次</option>
+                    <option value="3">3 次</option>
+                  </select>
+                </label>
 
-      <section class="workspace">
-        <form id="plan-form" class="workspace-form">
-          <aside class="query-panel">
-            <div class="panel-heading">
-              <div>
-                <p class="step-label">01 · QUERY</p>
-                <h2>设置行程</h2>
-              </div>
-              <button class="text-button" id="reset-button" type="button">重置</button>
-            </div>
-
-            <div class="route-selectors" id="route-sequence"></div>
-
-            <label class="field travel-date-field" for="travel-date">
-              <span class="field-label">乘车日期</span>
-              <input id="travel-date" type="date" required>
-              <span class="field-note" id="travel-date-note">可选择今天起 15 天内的日期</span>
-            </label>
-
-            <label class="field" for="max-transfers">
-              <span class="field-label">最多换乘</span>
-              <select id="max-transfers">
-                <option value="0" selected>0 次（仅直达）</option>
-                <option value="1">1 次</option>
-                <option value="2">2 次</option>
-                <option value="3">3 次</option>
-              </select>
-              <span class="field-note">2 次以上换乘会自动优先大型枢纽，以缩短计算时间。</span>
-            </label>
-
-            <fieldset class="field" id="train-types">
-              <legend class="field-label">车型偏好 <a class="type-help-link" href="/train-prefix-guide.html" aria-label="查看当前车次字头说明">字头说明 ↗</a></legend>
-              <div class="type-panel" id="train-types-current">
-                <div class="type-row">
-                  <span class="type-row-title">动车高铁</span>
-                  <div class="type-grid">
-                    <label><input type="checkbox" value="G" checked><span>G</span></label>
-                    <label><input type="checkbox" value="D" checked><span>D</span></label>
-                    <label><input type="checkbox" value="C" checked><span>C</span></label>
+                <fieldset class="field" id="train-types">
+                  <legend class="field-label">车型偏好 <a class="type-help-link" href="/train-prefix-guide.html" aria-label="查看当前车次字头说明">字头说明 ↗</a></legend>
+                  <div class="type-panel" id="train-types-current">
+                    <div class="type-row">
+                      <span class="type-row-title">动车高铁</span>
+                      <div class="type-grid">
+                        <label><input type="checkbox" value="G" checked><span>G</span></label>
+                        <label><input type="checkbox" value="D" checked><span>D</span></label>
+                        <label><input type="checkbox" value="C" checked><span>C</span></label>
+                      </div>
+                    </div>
+                    <div class="type-row">
+                      <span class="type-row-title">普速列车</span>
+                      <div class="type-grid">
+                        <label><input type="checkbox" value="Z" checked><span>Z</span></label>
+                        <label><input type="checkbox" value="N" checked><span>N</span></label>
+                        <label><input type="checkbox" value="V" checked><span>V</span></label>
+                        <label><input type="checkbox" value="Y" checked><span>Y</span></label>
+                        <label class="type-other"><input type="checkbox" value="OTHER" checked><span>其他</span></label>
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div class="type-row">
-                  <span class="type-row-title">普速列车</span>
-                  <div class="type-grid">
-                    <label><input type="checkbox" value="Z" checked><span>Z</span></label>
-                    <label><input type="checkbox" value="N" checked><span>N</span></label>
-                    <label><input type="checkbox" value="V" checked><span>V</span></label>
-                    <label><input type="checkbox" value="Y" checked><span>Y</span></label>
-                    <label class="type-other"><input type="checkbox" value="OTHER" checked><span>其他</span></label>
-                  </div>
-                </div>
-              </div>
-              <span class="field-note">普速采用已启用的新字头；动车高铁沿用现行字头。实际车次以所选日期的 12306 查询为准。</span>
-            </fieldset>
-
-            <section class="advanced" aria-labelledby="advanced-title">
-              <h3 class="advanced-title" id="advanced-title">时间与换乘设置</h3>
-              <div class="advanced-body">
-                <div class="two-up">
-                  <label class="field" for="departure-start"><span>最早出发</span><input id="departure-start" type="time"></label>
-                  <label class="field" for="departure-end"><span>最晚出发</span><input id="departure-end" type="time"></label>
-                </div>
-                <div class="two-up">
-                  <label class="field" for="arrival-start"><span>最早到达</span><input id="arrival-start" type="time"></label>
-                  <label class="field" for="arrival-end"><span>最晚到达</span><input id="arrival-end" type="time"></label>
-                </div>
-                <div class="two-up">
-                  <label class="field" for="min-transfer"><span>最短换乘（分钟）</span><input id="min-transfer" type="number" min="0" max="600" step="5" value="15"></label>
-                  <label class="field" for="max-transfer"><span>最长换乘（分钟）</span><input id="max-transfer" type="number" min="0" max="600" step="5" value="60"></label>
-                </div>
-                <fieldset class="advanced-via station-fieldset" id="via-fieldset" hidden disabled>
-                  <legend>候选换乘车站 <span class="selection-count-inline" id="via-count">已选 0/3</span></legend>
-                  <div class="station-search-wrap">
-                    <input class="station-search" id="via-search" type="search" placeholder="搜索城市、车站或拼音" autocomplete="off">
-                  </div>
-                  <div class="station-options" id="via-stations"></div>
                 </fieldset>
-              </div>
-            </section>
 
-            <label class="background-search-option" id="background-search-option" hidden>
-              <input id="background-search" type="checkbox">
-              <span>退到后台后静默搜索，完成时将通知</span>
-            </label>
-            <p class="dataset-summary">
-              <span class="dataset-source"><span id="live-title">辅助时刻表</span><button class="static-refresh-button" id="refresh-static-button" type="button" hidden>立即更新</button></span>
-              <span>采集时间 <strong id="dataset-note">正在读取…</strong></span>
-            </p>
-            <p class="plan-status" id="plan-status" aria-live="polite">自动规划将重新获取 12306 所选日期的实际车次。</p>
-            <button class="primary-button" id="submit-button" type="submit"><span>自动规划</span><span aria-hidden="true">→</span></button>
-          </aside>
-
-          <section class="results-panel" aria-labelledby="results-title">
-            <div class="results-heading">
-              <div>
-                <p class="step-label">02 · RESULTS</p>
-                <h2 id="results-title">候选行程</h2>
-              </div>
-              <div class="results-tools">
-                <div class="result-sort">
-                  <label><span>排序字段</span><select id="result-sort-field"><option value="departure">出发时间</option><option value="duration">行程时间</option><option value="transfers">换乘次数</option></select></label>
-                  <label><span>顺序</span><select id="result-sort-direction"><option value="asc">升序</option><option value="desc">降序</option></select></label>
-                </div>
-                <span class="result-count" id="result-count">尚未规划</span>
-              </div>
+                <section class="advanced" aria-labelledby="advanced-title">
+                  <h3 class="advanced-title" id="advanced-title">时间与换乘设置</h3>
+                  <div class="advanced-body">
+                    <div class="two-up">
+                      <label class="field" for="departure-start"><span>最早出发</span><input id="departure-start" type="time"></label>
+                      <label class="field" for="departure-end"><span>最晚出发</span><input id="departure-end" type="time"></label>
+                    </div>
+                    <div class="two-up">
+                      <label class="field" for="arrival-start"><span>最早到达</span><input id="arrival-start" type="time"></label>
+                      <label class="field" for="arrival-end"><span>最晚到达</span><input id="arrival-end" type="time"></label>
+                    </div>
+                    <div class="two-up">
+                      <label class="field" for="min-transfer"><span>最短换乘（分钟）</span><input id="min-transfer" type="number" min="0" max="600" step="5" value="15"></label>
+                      <label class="field" for="max-transfer"><span>最长换乘（分钟）</span><input id="max-transfer" type="number" min="0" max="600" step="5" value="60"></label>
+                    </div>
+                    <fieldset class="advanced-via station-fieldset" id="via-fieldset" hidden disabled>
+                      <legend>候选换乘车站 <span class="selection-count-inline" id="via-count">已选 0/3</span></legend>
+                      <button class="station-entry" id="via-entry" type="button">选择车站</button>
+                  </fieldset>
+                  </div>
+                </section>
+                <label class="background-search-option" id="background-search-option" hidden>
+                  <input id="background-search" type="checkbox">
+                  <span>退到后台后静默搜索，完成时将通知</span>
+                </label>
+              </section>
             </div>
-
-            <div class="journey-view-switch" id="journey-view-switch" role="group" aria-label="候选行程类型" hidden>
-              <button class="journey-view-button" type="button" data-journey-view="direct" aria-pressed="true">直达 <span id="direct-journey-count">0</span></button>
-              <button class="journey-view-button" type="button" data-journey-view="transfer" aria-pressed="false">中转 <span id="transfer-journey-count">0</span></button>
+            <div class="form-actions">
+              <p class="plan-status" id="plan-status" aria-live="polite"></p>
+              <button class="primary-button" id="submit-button" type="submit">自动规划 <span aria-hidden="true">→</span></button>
             </div>
-
-            <p class="sr-only" id="result-live" aria-live="polite"></p>
-            <div class="notice" id="notice" hidden></div>
-            <div class="empty-state" id="empty-state">
-              <div class="rail-illustration" aria-hidden="true"><span class="rail-line"></span><i></i><i></i><i></i></div>
-              <h3>路线会在这里展开</h3>
-              <p>选择两端车站并开始规划；结果可按出发时间、行程耗时或换乘次数升降序排列。</p>
-            </div>
-            <div class="loading-state" id="loading-state" hidden>
-              <div class="loader" aria-hidden="true"><span></span><span></span><span></span></div>
-              <strong>正在梳理路线</strong>
-              <p class="loading-elapsed" id="loading-elapsed">已搜索 0分0秒</p>
-              <p class="loading-stagnant" id="loading-stagnant" hidden>已0分0秒没有更新最优方案</p>
-              <p class="loading-hint" id="loading-estimate">首次查询预计搜索时间正在估算…</p>
-              <button class="stop-search-button" id="stop-search-button" type="button" hidden>停止搜索并保留当前结果</button>
-            </div>
-            <div class="results-list" id="results"></div>
-          </section>
+          </fieldset>
         </form>
+        <footer>
+          <div class="dataset-summary">
+            <span id="live-title">辅助时刻表</span>
+            <span>采集时间 <span id="dataset-note">正在读取…</span></span>
+            <button class="static-refresh-button" id="refresh-static-button" type="button" hidden>立即更新</button>
+          </div>
+          <p class="plan-status" id="data-status" aria-live="polite"></p>
+          <p class="field-note" id="data-note"></p>
+          <p>开发者 _serendipity · <a href="mailto:serendipity_lin@sjtu.edu.cn">联系邮箱</a></p>
+        </footer>
+      </section>
+      <section id="page-stations" data-page="stations" aria-labelledby="picker-title" hidden>
+        <div class="page-heading picker-heading">
+          <button class="text-button" id="picker-back" type="button" aria-label="返回设置行程"><span aria-hidden="true">←</span> 返回</button>
+          <h1 id="picker-title" tabindex="-1">选择车站</h1>
+          <button class="picker-done" id="picker-done" type="button">完成</button>
+        </div>
+        <div class="panel picker-panel">
+          <div class="picked-heading"><strong>已选车站</strong><span id="picker-count" aria-live="polite"></span></div>
+          <div id="picked-stations" class="picked-stations" aria-label="已选车站"></div>
+          <div class="picker-modes" role="group" aria-label="选择方式" id="picker-modes">
+            <button type="button" data-pick-mode="station" aria-pressed="true">按车站</button>
+            <button type="button" data-pick-mode="city" aria-pressed="false">按城市</button>
+          </div>
+          <input class="station-search" id="picker-search" type="search" aria-label="搜索城市、车站或拼音" placeholder="搜索城市、车站或拼音" autocomplete="off">
+          <p class="picker-info" id="picker-info" role="status"></p>
+          <div id="picker-options" class="picker-options" tabindex="0" aria-label="可选列表"></div>
+        </div>
+      </section>
+      <section id="page-results" data-page="journeys" aria-labelledby="results-title" hidden>
+        <div class="page-heading">
+          <div><h1 id="results-title" tabindex="-1">候选行程</h1><p class="field-note" id="query-summary"></p></div>
+          <a class="text-button" href="#plan">修改行程</a>
+        </div>
+        <div class="panel results-panel">
+          <div class="results-heading">
+            <p class="result-count" id="result-count"></p>
+            <div class="result-sort" id="result-sort" hidden>
+              <label><span>排序方式</span><select id="result-sort-field"><option value="departure">出发时间</option><option value="duration">行程时间</option><option value="transfers">换乘次数</option></select></label>
+              <label><span>顺序</span><select id="result-sort-direction"><option value="asc">升序</option><option value="desc">降序</option></select></label>
+            </div>
+          </div>
+          <div class="journey-view-switch" id="journey-view-switch" role="group" aria-label="候选行程类型" hidden>
+            <button class="journey-view-button" type="button" data-journey-view="direct" aria-pressed="true">直达 <span id="direct-journey-count">0</span></button>
+            <button class="journey-view-button" type="button" data-journey-view="transfer" aria-pressed="false">中转 <span id="transfer-journey-count">0</span></button>
+          </div>
+
+          <p class="sr-only" id="result-live" aria-live="polite"></p>
+          <div class="notice" id="notice" hidden></div>
+          <div class="empty-state" id="empty-state">
+            <h2>尚未规划</h2>
+            <p>选择出发和到达车站后即可查看行程。</p>
+            <a class="inline-link" href="#plan">设置行程</a>
+          </div>
+          <div class="loading-state" id="loading-state" hidden>
+            <div class="loader" aria-hidden="true"><span></span><span></span><span></span></div>
+            <strong>正在查询车次</strong>
+            <p class="loading-elapsed" id="loading-elapsed">已搜索 0分0秒</p>
+            <p class="loading-stagnant" id="loading-stagnant" hidden>已0分0秒没有更新最优方案</p>
+            <p class="loading-hint" id="loading-estimate">首次查询预计搜索时间正在估算…</p>
+            <button class="stop-search-button" id="stop-search-button" type="button" hidden>停止搜索并保留当前结果</button>
+          </div>
+          <div class="results-list" id="results"></div>
+          <p class="plan-status" id="search-status" aria-live="polite"></p>
+        </div>
       </section>
     </main>
-
-    <footer>
-      <span>轨迹 · 铁路行程规划</span>
-      <span class="footer-developer">开发者: _serendipity</span>
-      <span class="footer-contact">有问题可以联系邮箱 <a href="mailto:serendipity_lin@sjtu.edu.cn">serendipity_lin@sjtu.edu.cn</a></span>
-    </footer>
+    <nav class="bottom-menu" aria-label="主导航">
+      <div class="nav-inner">
+        <a class="brand" href="#plan" aria-label="轨迹首页" hidden>
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span><strong>轨迹</strong><small>LOCAL RAIL PLANNER</small></span>
+        </a>
+        <div class="menu-links">
+          <a href="#plan" aria-current="page">设置行程</a>
+          <a href="#journeys">候选行程</a>
+        </div>
+      </div>
+    </nav>
     <script src="/app.js" defer></script>
   </body>
 </html>
