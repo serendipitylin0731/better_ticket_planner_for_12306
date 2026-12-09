@@ -11,6 +11,7 @@ from ticket_plan.rail12306 import (
     LEFT_TICKET_INIT_URL,
     STATION_URL,
     STOP_QUERY_URL,
+    TRANSFER_INIT_URL,
     CachedHttpClient,
     HttpFetchError,
     Rail12306Client,
@@ -297,6 +298,28 @@ class CacheTests(unittest.TestCase):
 
 
 class ProviderContractTests(unittest.TestCase):
+    def test_transfer_query_discovers_endpoint_and_keeps_distinct_same_station_hubs(self) -> None:
+        endpoint = "https://kyfw.12306.cn/lcquery/queryG"
+        date_to_query = date(2026, 9, 20)
+        response = {
+            "status": True,
+            "data": {"middleList": [
+                {"middle_station_code": code, "same_station": same_station, "same_train": same_train}
+                for code, same_station, same_train in (
+                    ("ZZZ", "0", "N"), ("QQQ", "1", "N"),
+                    ("YYY", "0", "Y"), ("ZZZ", "0", "N"),
+                )
+            ]},
+        }
+        transport = MappingTransport({
+            TRANSFER_INIT_URL: b"var lc_search_url = '/lcquery/queryG';",
+            endpoint: json.dumps(response).encode(),
+        })
+        with tempfile.TemporaryDirectory() as directory:
+            client = Rail12306Client(CachedHttpClient(directory, transport=transport, min_interval=0))
+            self.assertEqual(("ZZZ",), client.query_transfer_stations(date_to_query, "AAA", "BBB"))
+        self.assertTrue(transport.calls[-1].startswith(endpoint + "?train_date=2026-09-20&"))
+
     def test_pair_query_cache_ttl_is_thirty_minutes(self) -> None:
         client = Rail12306Client(Mock())
         with patch.object(
@@ -508,66 +531,6 @@ class ProviderContractTests(unittest.TestCase):
         client.train_stops.assert_called_once_with(east)
         self.assertEqual(set(members["甲城"]), set(provider.resolved_origins))
 
-    def test_stop_details_follow_static_priority_and_publish_progress(self) -> None:
-        catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
-        slower = TrainReference(
-            "slower", "G2", "JAA", "YBB", date(2026, 9, 20)
-        )
-        better = TrainReference(
-            "better", "G1", "JAA", "YBB", date(2026, 9, 20)
-        )
-        client = Mock()
-        client.station_catalog.return_value = catalog
-        client.query_pair.return_value = (slower, better)
-        client.train_stops.side_effect = lambda reference: parse_train_stops(
-            fixture_json("train_stops.json"), reference
-        )
-        published: list[str] = []
-        provider = Rail12306Provider(
-            client,
-            travel_date=date(2026, 9, 20),
-            origins=("甲城站",),
-            destinations=("乙城站",),
-            include_next_day=False,
-            service_priority={"G1": 0, "G2": 1},
-            on_service=lambda service: published.append(service.train_no),
-        )
-
-        provider.load()
-
-        self.assertEqual(
-            [better, slower],
-            [call.args[0] for call in client.train_stops.call_args_list],
-        )
-        self.assertEqual(["G1", "G2"], published)
-
-    def test_allowed_service_numbers_fetch_only_target_static_train(self) -> None:
-        catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
-        target = TrainReference(
-            "target", "G1/G11", "JAA", "YBB", date(2026, 9, 20)
-        )
-        unrelated = TrainReference(
-            "unrelated", "G2", "JAA", "YBB", date(2026, 9, 20)
-        )
-        client = Mock()
-        client.station_catalog.return_value = catalog
-        client.query_pair.return_value = (unrelated, target)
-        client.train_stops.side_effect = lambda reference: parse_train_stops(
-            fixture_json("train_stops.json"), reference
-        )
-        provider = Rail12306Provider(
-            client,
-            travel_date=date(2026, 9, 20),
-            origins=("甲城站",),
-            destinations=("乙城站",),
-            include_next_day=False,
-            allowed_service_numbers=("G11",),
-        )
-
-        provider.load()
-
-        client.train_stops.assert_called_once_with(target)
-
     def test_same_internal_train_merges_public_numbers_with_slash(self) -> None:
         catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
         first_number = TrainReference(
@@ -630,43 +593,6 @@ class ProviderContractTests(unittest.TestCase):
 
         self.assertEqual(1, len(services))
         client.train_stops.assert_called_once_with(references[0])
-
-    def test_stalled_search_checks_all_static_missing_trains_before_resuming(self) -> None:
-        catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))
-        best = TrainReference("best", "G1", "JAA", "YBB", date(2026, 9, 20))
-        remaining = TrainReference("remaining", "G2", "JAA", "YBB", date(2026, 9, 20))
-        unseen_one = TrainReference("unseen-1", "X1", "JAA", "YBB", date(2026, 9, 20))
-        unseen_two = TrainReference("unseen-2", "X2", "JAA", "YBB", date(2026, 9, 20))
-        client = Mock()
-        client.station_catalog.return_value = catalog
-        client.query_pair.return_value = (remaining, unseen_one, best, unseen_two)
-        client.train_stops.side_effect = lambda reference: parse_train_stops(
-            fixture_json("train_stops.json"), reference
-        )
-        stalled = False
-
-        def publish(service: TrainService) -> None:
-            nonlocal stalled
-            stalled = True
-
-        provider = Rail12306Provider(
-            client,
-            travel_date=date(2026, 9, 20),
-            origins=("甲城站",),
-            destinations=("乙城站",),
-            include_next_day=False,
-            service_priority={"G1": 0, "G2": 1},
-            known_service_numbers={"G1", "G2"},
-            on_service=publish,
-            should_prioritize_unseen=lambda: stalled,
-        )
-
-        provider.load()
-
-        self.assertEqual(
-            [best, unseen_one, unseen_two, remaining],
-            [call.args[0] for call in client.train_stops.call_args_list],
-        )
 
     def test_exact_auto_via_filters_both_sides_before_stop_queries(self) -> None:
         catalog = parse_station_names(fixture_bytes("station_name.js").decode("utf-8"))

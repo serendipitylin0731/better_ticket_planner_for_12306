@@ -90,8 +90,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .settings-grid { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); align-items: start; gap: 20px; }
 .form-actions { justify-content: flex-end; margin-top: 18px; }
 .form-actions .plan-status { flex: 1; }
-.text-button, .static-refresh-button { padding: 9px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13px; text-decoration: none; }
-.text-button:hover, .static-refresh-button:hover { border-color: var(--blue); color: var(--blue-dark); }
+.text-button { padding: 9px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13px; text-decoration: none; }
+.text-button:hover { border-color: var(--blue); color: var(--blue-dark); }
 .dataset-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .page-heading.picker-heading { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; }
 .inline-link { color: var(--blue-dark); font-size: 14px; text-underline-offset: 3px; }
@@ -318,8 +318,6 @@ footer { padding: 18px 2px; color: var(--muted); font-size: 12px; }
   .journey-view-switch { background: #26364d; }
   .primary-button { background: #405fc2; box-shadow: 0 12px 30px rgba(18, 38, 97, .4); }
   .primary-button:hover { background: #5070d0; }
-  .static-refresh-button { border-color: #637ac4; background: #253855; }
-  .static-refresh-button:hover { background: #30466b; }
   .plan-status.error { color: #ffae9d; }
   .plan-status.success { color: #9adbc1; }
   .route-index { background: #405fc2; }

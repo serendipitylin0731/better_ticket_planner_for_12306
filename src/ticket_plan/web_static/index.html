@@ -139,11 +139,9 @@
         </form>
         <footer>
           <div class="dataset-summary">
-            <span id="live-title">辅助时刻表</span>
-            <span>采集时间 <span id="dataset-note">正在读取…</span></span>
-            <button class="static-refresh-button" id="refresh-static-button" type="button" hidden>立即更新</button>
+            <span id="live-title">12306 车次数据</span>
+            <span>采集时间 <span id="dataset-note">待查询</span></span>
           </div>
-          <p class="plan-status" id="data-status" aria-live="polite"></p>
           <p class="field-note" id="data-note"></p>
           <p>开发者 _serendipity · <button class="contact-link" id="contact-email" type="button" aria-haspopup="dialog" aria-controls="contact-dialog">联系邮箱</button></p>
         </footer>
@@ -196,7 +194,7 @@
             <strong>正在查询车次</strong>
             <p class="loading-elapsed" id="loading-elapsed">已搜索 0分0秒</p>
             <p class="loading-stagnant" id="loading-stagnant" hidden>已0分0秒没有更新最优方案</p>
-            <p class="loading-hint" id="loading-estimate">首次查询预计搜索时间正在估算…</p>
+            <p class="loading-hint" id="loading-estimate">正在连接 12306…</p>
             <button class="stop-search-button" id="stop-search-button" type="button" hidden>停止搜索并保留当前结果</button>
           </div>
           <div class="results-list" id="results"></div>

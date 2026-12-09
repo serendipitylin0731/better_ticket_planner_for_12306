@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from email.message import Message
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Protocol, Sequence
+from typing import Callable, Iterable, Mapping, MutableMapping, Protocol, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 from urllib.request import HTTPCookieProcessor, Request, build_opener
@@ -28,6 +28,7 @@ from .models import Stop, TrainService, merge_train_numbers
 STATION_URL = "https://kyfw.12306.cn/otn/resources/js/framework/station_name.js"
 OTN_BASE_URL = "https://kyfw.12306.cn/otn/"
 LEFT_TICKET_INIT_URL = "https://kyfw.12306.cn/otn/leftTicket/init"
+TRANSFER_INIT_URL = "https://kyfw.12306.cn/otn/lcQuery/init"
 STOP_QUERY_URL = "https://kyfw.12306.cn/otn/czxx/queryByTrainNo"
 USER_AGENT = "ticket-plan/0.2 (+read-only timetable query)"
 
@@ -298,6 +299,7 @@ class CachedHttpClient:
                 raw_dates = (
                     query.get("leftTicketDTO.train_date", [])
                     + query.get("depart_date", [])
+                    + query.get("train_date", [])
                 )
                 requested_dates = tuple(date.fromisoformat(value) for value in raw_dates)
             except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
@@ -334,6 +336,7 @@ class CachedHttpClient:
         request_headers = {
             "User-Agent": USER_AGENT,
             "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Accept-Language": "zh-CN,zh;q=0.9",
             "X-Requested-With": "XMLHttpRequest",
             **(dict(headers) if headers else {}),
         }
@@ -497,6 +500,22 @@ def parse_left_ticket(document: object) -> tuple[TrainReference, ...]:
     return tuple(references)
 
 
+def parse_transfer_stations(document: object) -> tuple[str, ...]:
+    if not isinstance(document, dict) or document.get("status") is not True:
+        raise RemoteSchemaError("12306 transfer query did not succeed")
+    data = document.get("data")
+    rows = data.get("middleList") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise RemoteSchemaError("12306 transfer response is missing data.middleList")
+    stations: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("middle_station_code"), str):
+            raise RemoteSchemaError("12306 transfer result lacks a station code")
+        if row.get("same_station") == "0" and row.get("same_train") != "Y":
+            stations.append(row["middle_station_code"])
+    return tuple(dict.fromkeys(stations))
+
+
 def _clock(value: object) -> time | None:
     if value in (None, "", "----"):
         return None
@@ -573,6 +592,7 @@ class Rail12306Client:
         self._responses: list[CachedResponse] = []
         self._session_initialized = False
         self._station_catalog: StationCatalog | None = None
+        self._transfer_url: str | None = None
 
     def reset_metadata(self) -> None:
         self._responses.clear()
@@ -639,6 +659,47 @@ class Rail12306Client:
             schema_validator=parse_left_ticket,
         )
         return parse_left_ticket(document)
+
+    def query_transfer_stations(
+        self, travel_date: date, from_code: str, to_code: str
+    ) -> tuple[str, ...]:
+        if self._transfer_url is None:
+            def validate_init(body: bytes, content_type: str) -> None:
+                if b"lc_search_url" not in body:
+                    raise RemoteSchemaError("12306 transfer initialization page has changed")
+
+            response = self._get(
+                TRANSFER_INIT_URL,
+                ttl=timedelta(hours=6),
+                validator=validate_init,
+                accept="text/html, */*; q=0.1",
+                force_refresh=True,
+            )
+            match = re.search(
+                rb"\blc_search_url\s*=\s*['\"](/lcquery/query[A-Za-z]+)['\"]",
+                response.body,
+            )
+            if match is None:
+                raise RemoteSchemaError("12306 transfer page does not expose its query endpoint")
+            self._transfer_url = urljoin(TRANSFER_INIT_URL, match.group(1).decode("ascii"))
+        query = urlencode({
+            "train_date": travel_date.isoformat(),
+            "from_station_telecode": from_code,
+            "to_station_telecode": to_code,
+            "middle_station": "",
+            "result_index": "0",
+            "can_query": "Y",
+            "isShowWZ": "N",
+            "purpose_codes": "00",
+            "channel": "E",
+        })
+        document = self._get_json(
+            f"{self._transfer_url}?{query}",
+            ttl=timedelta(minutes=30),
+            referer=TRANSFER_INIT_URL,
+            schema_validator=parse_transfer_stations,
+        )
+        return parse_transfer_stations(document)
 
     def train_stops(self, reference: TrainReference) -> TrainService:
         query = urlencode(
@@ -757,12 +818,9 @@ class Rail12306Provider:
         exact_endpoints: bool = False,
         exact_vias: bool = False,
         endpoint_members: Mapping[str, Sequence[str]] | None = None,
-        service_priority: Mapping[str, int] | None = None,
-        known_service_numbers: Iterable[str] = (),
-        allowed_service_numbers: Iterable[str] = (),
+        services_by_key: MutableMapping[tuple[date, str], TrainService] | None = None,
         on_service: Callable[[TrainService], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
-        should_prioritize_unseen: Callable[[], bool] | None = None,
     ) -> None:
         if not origins or not destinations:
             raise ValueError("origins and destinations must not be empty")
@@ -778,16 +836,9 @@ class Rail12306Provider:
         self.exact_endpoints = exact_endpoints
         self.exact_vias = exact_vias
         self.endpoint_members = endpoint_members or {}
-        self.service_priority = dict(service_priority or {})
-        self.known_service_numbers = frozenset(known_service_numbers)
-        self.allowed_service_numbers = frozenset(
-            alias
-            for number in allowed_service_numbers
-            for alias in (number, *number.split("/"))
-        )
+        self.services_by_key = services_by_key if services_by_key is not None else {}
         self.on_service = on_service
         self.should_stop = should_stop or (lambda: False)
-        self.should_prioritize_unseen = should_prioritize_unseen or (lambda: False)
         self.resolved_origins: tuple[str, ...] = ()
         self.resolved_destinations: tuple[str, ...] = ()
         self.resolved_vias: tuple[str, ...] = ()
@@ -882,11 +933,6 @@ class Rail12306Provider:
                 if self.should_stop():
                     break
                 for reference in self.client.query_pair(query_date, source, target):
-                    if (
-                        self.allowed_service_numbers
-                        and not self._matches_allowed_service(reference)
-                    ):
-                        continue
                     if self.exact_endpoints:
                         if (
                             source in origin_codes
@@ -926,43 +972,16 @@ class Rail12306Provider:
                             ),
                         )
 
-        references_in_order = list(references.values())
-        references_in_order.sort(
-            key=self._reference_priority
-        )
         services: dict[tuple[date, str], TrainService] = {}
-        prioritizing_unseen = False
-        while references_in_order:
+        for key, reference in references.items():
             if self.should_stop():
                 break
-            if not prioritizing_unseen and self.should_prioritize_unseen():
-                prioritizing_unseen = any(
-                    not self._is_known_service(reference)
-                    for reference in references_in_order
-                )
-            reference_index = 0
-            if prioritizing_unseen:
-                reference_index = next(
-                    (
-                        index
-                        for index, item in enumerate(references_in_order)
-                        if not self._is_known_service(item)
-                    ),
-                    -1,
-                )
-                if reference_index < 0:
-                    prioritizing_unseen = False
-                    reference_index = 0
-            reference = references_in_order.pop(reference_index)
-            service = self.client.train_stops(reference)
-            existing_service = services.get(service.service_key)
-            if existing_service is not None:
-                combined_number = merge_train_numbers(
-                    existing_service.train_no, service.train_no
-                )
-                if combined_number == existing_service.train_no:
-                    continue
-                service = replace(existing_service, train_no=combined_number)
+            service = self.services_by_key.get(key)
+            if service is None:
+                service = self.client.train_stops(reference)
+            else:
+                service = replace(service, train_no=merge_train_numbers(service.train_no, reference.train_no))
+            self.services_by_key[key] = service
             services[service.service_key] = service
             if self.on_service is not None:
                 self.on_service(service)
@@ -975,20 +994,3 @@ class Rail12306Provider:
                 ),
             )
         )
-
-    def _is_known_service(self, reference: TrainReference) -> bool:
-        numbers = (reference.train_no, *reference.train_no.split("/"))
-        return any(number in self.known_service_numbers for number in numbers)
-
-    def _reference_priority(self, reference: TrainReference) -> int:
-        return min(
-            (
-                self.service_priority.get(number, 1_000_000_000)
-                for number in (reference.train_no, *reference.train_no.split("/"))
-            ),
-            default=1_000_000_000,
-        )
-
-    def _matches_allowed_service(self, reference: TrainReference) -> bool:
-        numbers = (reference.train_no, *reference.train_no.split("/"))
-        return any(number in self.allowed_service_numbers for number in numbers)

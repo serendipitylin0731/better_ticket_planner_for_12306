@@ -12,4 +12,3 @@ dist/
 android/.gradle/
 android/local.properties
 android/app/build/
-data/community-gtfs-*.json

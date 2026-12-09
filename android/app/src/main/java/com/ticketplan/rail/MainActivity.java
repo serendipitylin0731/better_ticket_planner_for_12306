@@ -34,7 +34,6 @@ public final class MainActivity extends Activity {
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private FrameLayout root;
     private WebView webView;
-    private boolean firstStart = true;
     private boolean appVisible;
     private boolean backgroundPlanningActive;
     private int backgroundEstimatedSeconds;
@@ -61,19 +60,6 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         appVisible = true;
-        if (firstStart) {
-            firstStart = false;
-            return;
-        }
-        startupExecutor.execute(() -> {
-            try {
-                Python.getInstance()
-                    .getModule("ticket_plan_mobile.runtime")
-                    .callAttr("refresh_static");
-            } catch (Throwable ignored) {
-                // Keep the bundled or most recently updated static timetable.
-            }
-        });
     }
 
     @Override
@@ -153,7 +139,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/1.0.5");
+        settings.setUserAgentString(settings.getUserAgentString() + " TicketPlan-HyperOS/1.0.6");
         WebView.setWebContentsDebuggingEnabled(false);
         webView.addJavascriptInterface(new PlanningBridge(), "TicketPlanAndroid");
         webView.setWebViewClient(new WebViewClient() {

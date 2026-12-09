@@ -10,7 +10,9 @@ from typing import Sequence
 
 from .models import Journey, Query, normalized_station_set
 from .planner import JourneyPlanner
-from .providers import JsonTimetableProvider, TimetableDataError
+from .providers import JsonTimetableProvider
+from .rail12306 import Rail12306Error
+from .webapp import LiveDataService
 
 
 def _boundary(value: str | None, travel_date: date) -> datetime | None:
@@ -79,11 +81,13 @@ def _journey_dict(journey: Journey) -> dict[str, object]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="规划直达或换乘的铁路行程")
-    parser.add_argument("--data", type=Path, required=True, help="规范化时刻表 JSON")
+    parser = argparse.ArgumentParser(description="使用 12306 车次规划直达或换乘的铁路行程")
+    parser.add_argument("--data", type=Path, help="使用 ticket-plan-sync 生成的 12306 快照")
+    parser.add_argument("--data-dir", type=Path, default=Path("data"), help="12306 缓存与查询快照目录")
     parser.add_argument("--date", type=date.fromisoformat, required=True, help="出发日期")
     parser.add_argument("--from", dest="origins", required=True, help="逗号分隔的出发站")
     parser.add_argument("--to", dest="destinations", required=True, help="逗号分隔的到达站")
+    parser.add_argument("--via", help="逗号分隔的候选换乘车站，最多 3 个")
     parser.add_argument("--max-transfers", type=int, default=0, help="最多换乘次数，0-3")
     parser.add_argument("--types", help="允许的车次首字母，如 G,D,C")
     parser.add_argument("--depart-after", help="HH:MM 或 YYYY-MM-DDTHH:MM")
@@ -124,8 +128,23 @@ def run(argv: Sequence[str] | None = None) -> int:
             max_transfer=args.max_transfer,
             limit=args.limit,
         )
-        journeys = JourneyPlanner(JsonTimetableProvider(args.data).load()).plan(query)
-    except (ValueError, TimetableDataError, argparse.ArgumentTypeError) as exc:
+        snapshot = args.data
+        if snapshot is None:
+            synced = LiveDataService(args.data_dir).sync({
+                "date": args.date.isoformat(),
+                "origins": sorted(query.origins),
+                "destinations": sorted(query.destinations),
+                "max_transfers": query.max_transfers,
+                "vias": args.via.split(",") if args.via else [],
+            })
+            snapshot = args.data_dir / str(synced["dataset"])
+        else:
+            document = json.loads(snapshot.read_text(encoding="utf-8"))
+            metadata = document.get("metadata") if isinstance(document, dict) else None
+            if not isinstance(metadata, dict) or metadata.get("source") != "12306 experimental web adapter":
+                raise ValueError("--data 必须是 ticket-plan-sync 生成的 12306 快照")
+        journeys = JourneyPlanner(JsonTimetableProvider(snapshot).load()).plan(query)
+    except (ValueError, OSError, Rail12306Error, argparse.ArgumentTypeError) as exc:
         parser.error(str(exc))
 
     if args.json:

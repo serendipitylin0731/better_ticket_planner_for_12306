@@ -8,29 +8,20 @@ const IS_ANDROID_APP = navigator.userAgent.includes("TicketPlan-HyperOS/");
 const firstOriginGroup = new Set();
 const firstDestinationGroup = new Set();
 const state = {
-  datasets: [],
-  stations: [],
-  datasetGroups: [],
   groups: [],
   stationMeta: new Map(),
   stationOrder: [],
   pickerKind: null,
   pickerMode: "station",
   pickerLimit: MAX_VISIBLE_STATIONS,
-  officialStationIndex: new Map(),
-  metadata: {},
   origin: firstOriginGroup,
   destination: firstDestinationGroup,
   originGroups: [firstOriginGroup],
   destinationGroups: [firstDestinationGroup],
   waypointGroups: [],
   via: new Set(),
-  liveCatalog: [],
   journeys: [],
   hasResults: false,
-  activeDataset: "",
-  latestStaticDataset: "",
-  travelDate: "",
   planningStartedAt: 0,
   lastBestUpdateAt: 0,
   planningTimer: null,
@@ -93,51 +84,13 @@ function showNotice(message, error = false) {
   notice.textContent = message || "";
 }
 
-function updateDatasetNote(snapshot) {
-  const timestamp = datasetTimestamp({
-    name: state.activeDataset,
-    dates: snapshot.dates,
-    metadata: state.metadata,
-  });
-  $("#dataset-note").textContent = formatCollectionTime(timestamp);
-  const isLive = state.metadata.source === "12306 experimental web adapter";
-  $("#live-title").textContent = isLive
-    ? "12306 路线快照"
-    : "辅助时刻表";
-  $("#refresh-static-button").hidden = !IS_ANDROID_APP || isLive;
-}
-
 async function initialize() {
   configureTravelDate();
   try {
-    await refreshDatasetList();
     await loadLiveCatalog();
-    void watchInitialStaticRefresh();
   } catch (error) {
-    setPlanStatus(error.message, "error");
-    $("#dataset-note").textContent = "读取失败";
+    setPlanStatus(`12306 车站目录暂不可用：${error.message}`, "error");
     $("#submit-button").disabled = true;
-  }
-}
-
-async function watchInitialStaticRefresh() {
-  const datasetName = state.latestStaticDataset;
-  if (!datasetName || state.activeDataset !== datasetName) return;
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    await new Promise((resolve) => window.setTimeout(resolve, 5000));
-    if (state.activeDataset !== datasetName || state.activeLiveJob) return;
-    try {
-      const payload = await request("/api/datasets");
-      const latest = payload.datasets.find((item) => item.name === datasetName && !item.error);
-      if (!latest) continue;
-      const metadata = latest.metadata || {};
-      if (metadata.source_sha256 === state.metadata.source_sha256
-        && metadata.requested_date === state.metadata.requested_date) continue;
-      await loadDataset(datasetName);
-      return;
-    } catch (error) {
-      // The initial refresh is best effort; keep the current usable snapshot.
-    }
   }
 }
 
@@ -152,54 +105,6 @@ function configureAndroidLayout() {
       window.localStorage.setItem("background-search", String(checkbox.checked));
     });
   }
-}
-
-async function refreshDatasetList(preferred = "", chooseDefaults = false) {
-  const payload = await request("/api/datasets");
-  state.datasets = payload.datasets.filter((item) => !item.error);
-  if (!state.datasets.length) throw new Error("data 目录中没有可用的 JSON 时刻表");
-  const requested = state.datasets.find((item) => item.name === preferred);
-  const staticDatasets = state.datasets.filter((item) => (
-    item.name.startsWith("community-gtfs-")
-    || item.metadata?.source === "community static GTFS"
-  ));
-  const latestStatic = staticDatasets.find((item) => (
-    item.name === "community-gtfs-latest.json"
-  )) || [...staticDatasets].sort((left, right) => (
-    datasetRank(right).localeCompare(datasetRank(left))
-    || right.name.localeCompare(left.name, "zh-CN")
-  ))[0];
-  state.latestStaticDataset = latestStatic?.name || "";
-  const candidates = staticDatasets.length ? staticDatasets : state.datasets;
-  const selected = requested || [...candidates].sort((left, right) => (
-    datasetRank(right).localeCompare(datasetRank(left))
-    || right.name.localeCompare(left.name, "zh-CN")
-  ))[0];
-  await loadDataset(selected.name, chooseDefaults);
-}
-
-function datasetRank(dataset) {
-  const metadata = dataset.metadata || {};
-  return metadata.queried_for
-    || metadata.requested_date
-    || metadata.imported_at
-    || metadata.downloaded_at
-    || metadata.fetched_at
-    || dataset.dates?.at(-1)
-    || dataset.name?.match(/\d{8}/)?.[0]
-    || "";
-}
-
-function datasetTimestamp(dataset) {
-  const metadata = dataset.metadata || {};
-  return metadata.fetched_at
-    || metadata.downloaded_at
-    || metadata.imported_at
-    || metadata.requested_date
-    || metadata.queried_for
-    || dataset.dates?.at(-1)
-    || dataset.name?.match(/\d{8}/)?.[0]
-    || "";
 }
 
 function travelDateRange() {
@@ -234,22 +139,28 @@ function selectedTravelDate() {
 }
 
 async function loadLiveCatalog() {
-  const status = $("#plan-status");
-  try {
-    const catalog = await request("/api/live/catalog");
-    state.liveCatalog = catalog.cities;
-    state.officialStationIndex.clear();
-    state.liveCatalog.forEach((city) => city.stations.forEach((station) => {
-      if (!state.officialStationIndex.has(station.name)) {
-        state.officialStationIndex.set(station.name, { ...station, city });
-      }
-    }));
-    rebuildDatasetGroups();
-    renderSelectors();
-  } catch (error) {
-    status.textContent = `官方目录暂不可用：${error.message}`;
-    status.className = "plan-status error";
-  }
+  const catalog = await request("/api/live/catalog");
+  state.groups = catalog.cities.map((city) => ({
+    name: city.name,
+    stations: city.stations.map((station) => station.name),
+    city,
+  }));
+  state.stationMeta.clear();
+  catalog.cities.forEach((city) => city.stations.forEach((station) => {
+    if (state.stationMeta.has(station.name)) return;
+    state.stationMeta.set(station.name, {
+      station: station.name,
+      stationPinyin: station.pinyin,
+      stationInitials: station.initials,
+      cityName: city.name,
+      cityPinyin: city.pinyin,
+      cityInitials: city.initials,
+      searchText: [station.name, station.pinyin, station.initials, city.name, city.pinyin, city.initials]
+        .filter(Boolean).map(normalizeSearch).join("\n"),
+    });
+  }));
+  state.stationOrder = [...state.stationMeta.keys()].sort(compareStations);
+  renderSelectors();
 }
 
 function normalizeSearch(value) {
@@ -273,7 +184,7 @@ function selectedEndpoints() {
   };
 }
 
-function validateEndpoints({ live = false } = {}) {
+function validateEndpoints() {
   const selection = selectedEndpoints();
   const routeGroups = [
     ...selection.originGroups,
@@ -294,27 +205,16 @@ function validateEndpoints({ live = false } = {}) {
     }
     throw new Error(`请至少为 ${label} 选择一个车站。`);
   }
-  if (live && selection.waypointGroups.some((group) => group.length > 4)) {
+  if (selection.waypointGroups.some((group) => group.length > 4)) {
     throw new Error("每个途径组最多选择 4 个车站，请减少所选车站。");
   }
   return selection;
-}
-
-function restoreEndpointGroups(originGroups, waypointGroups, destinationGroups) {
-  state.originGroups = originGroups.map((group) => new Set(group));
-  state.waypointGroups = waypointGroups.map((group) => new Set(group));
-  state.destinationGroups = destinationGroups.map((group) => new Set(group));
-  state.origin = state.originGroups[0];
-  state.destination = state.destinationGroups[0];
-  renderRouteGroupStructure();
-  renderSelectors();
 }
 
 function setPlanningBusy(busy) {
   $("#query-fields").disabled = busy;
   $("#reset-button").disabled = busy;
   $("#submit-button").disabled = busy;
-  $("#refresh-static-button").disabled = busy;
 }
 
 function selectedTrainTypes() {
@@ -362,149 +262,6 @@ async function estimateLiveSearch(payload) {
     headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
     body: JSON.stringify(payload),
   });
-}
-
-async function syncFreshLiveData(selection, date, payload) {
-  setPlanStatus(`正在获取 ${formatDate(date)} 的 12306 实际车次，请保持页面打开…`);
-  const result = await request("/api/live/sync", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
-    body: JSON.stringify(payload),
-  });
-  await refreshDatasetList(result.dataset, false);
-  restoreEndpointGroups(selection.originGroups, selection.waypointGroups, selection.destinationGroups);
-  setPlanStatus(`已获取 ${result.service_count} 个实际车次，正在规划…`);
-  return result;
-}
-
-async function refreshStaticNow() {
-  const button = $("#refresh-static-button");
-  setPlanningBusy(true);
-  button.textContent = "更新中";
-  setStatus("#data-status", "正在更新静态数据…");
-  try {
-    const result = await request("/api/community/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
-      body: "{}",
-    });
-    await refreshDatasetList(result.dataset, false);
-    if (result.from_cache) {
-      setStatus("#data-status", "未获取到新数据，继续使用当前静态数据。");
-    } else if (result.reused) {
-      setStatus("#data-status", "静态数据已是最新版本。", "success");
-    } else {
-      setStatus("#data-status", "静态数据更新完成。", "success");
-    }
-  } catch (error) {
-    setStatus("#data-status", `静态数据更新失败：${error.message}`, "error");
-  } finally {
-    setPlanningBusy(false);
-    button.textContent = "立即更新";
-  }
-}
-
-async function loadDataset(name, chooseDefaults = false) {
-  const payload = await request(`/api/stations?dataset=${encodeURIComponent(name)}`);
-  state.activeDataset = name;
-  state.stations = payload.stations;
-  state.datasetGroups = payload.groups;
-  state.metadata = payload.metadata || {};
-  state.travelDate = state.metadata.queried_for
-    || state.metadata.requested_date
-    || payload.dates[0]
-    || localDateOffset(0);
-  rebuildDatasetGroups();
-  if (chooseDefaults && state.groups.length > 1) {
-    state.origin.clear();
-    state.destination.clear();
-    state.groups[0].stations.forEach((item) => state.origin.add(item));
-    const destinationGroup = state.groups[1] || state.groups[0];
-    destinationGroup.stations.forEach((item) => {
-      if (!state.origin.has(item)) state.destination.add(item);
-    });
-  }
-  renderSelectors();
-  updateDatasetNote(payload);
-  $("#data-note").textContent = state.metadata.notice || "";
-}
-
-function rebuildDatasetGroups() {
-  const stationSet = new Set(state.officialStationIndex.size ? state.officialStationIndex.keys() : state.stations);
-  const assigned = new Set();
-  const groups = [];
-  const addGroup = (name, stations, city = null) => {
-    const available = [...new Set(stations)].filter((station) => stationSet.has(station) && !assigned.has(station));
-    if (!available.length) return;
-    available.forEach((station) => assigned.add(station));
-    const existing = groups.find((group) => group.name === name);
-    if (existing) {
-      existing.stations.push(...available);
-      if (!existing.city && city) existing.city = city;
-    } else groups.push({ name, stations: available, city });
-  };
-
-  state.liveCatalog.forEach((city) => addGroup(
-    city.name,
-    city.stations.map((station) => station.name),
-    city,
-  ));
-  state.datasetGroups
-    .filter((group) => group.name !== "其他车站" && state.metadata.source !== "12306 experimental web adapter")
-    .forEach((group) => {
-      const city = state.liveCatalog.find((item) => item.name === group.name) || null;
-      addGroup(group.name, group.stations, city);
-    });
-  const remaining = [...stationSet].filter((station) => !assigned.has(station));
-  if (remaining.length) addGroup("其他车站", remaining);
-  groups.sort((left, right) => {
-    if (left.name === "其他车站") return 1;
-    if (right.name === "其他车站") return -1;
-    return String(left.city?.pinyin || left.name).localeCompare(
-      String(right.city?.pinyin || right.name),
-      "zh-CN",
-    );
-  });
-  state.groups = groups;
-
-  state.stationMeta.clear();
-  const addStationMeta = (station, cityName, city, official) => {
-    const metadata = {
-      station,
-      stationPinyin: official?.pinyin || "",
-      stationInitials: official?.initials || "",
-      cityName,
-      cityPinyin: city?.pinyin || "",
-      cityInitials: city?.initials || "",
-    };
-    metadata.searchText = [
-      metadata.station,
-      metadata.stationPinyin,
-      metadata.stationInitials,
-      metadata.cityName,
-      metadata.cityPinyin,
-      metadata.cityInitials,
-    ].filter(Boolean).map(normalizeSearch).join("\n");
-    state.stationMeta.set(station, metadata);
-  };
-  state.groups.forEach((group) => group.stations.forEach((station) => {
-    const official = state.officialStationIndex.get(station);
-    const city = group.city || official?.city || null;
-    addStationMeta(
-      station,
-      group.name === "其他车站" ? "" : group.name,
-      city,
-      official,
-    );
-  }));
-  if (state.metadata.source === "12306 experimental web adapter") {
-    state.liveCatalog.forEach((city) => city.stations.forEach((station) => {
-      if (!state.stationMeta.has(station.name)) {
-        addStationMeta(station.name, city.name, city, station);
-      }
-    }));
-  }
-  state.stationOrder = [...state.stationMeta.keys()].sort(compareStations);
 }
 
 function compareStations(left, right) {
@@ -889,7 +646,7 @@ function clearResults() {
   $("#result-count").textContent = "";
 }
 
-function startPlanningDisplay(label, estimateText = "首次查询预计搜索时间正在估算…", stoppable = false) {
+function startPlanningDisplay(label, estimateText, stoppable = false) {
   stopPlanningTimer();
   state.planningStartedAt = Date.now();
   state.lastBestUpdateAt = stoppable ? state.planningStartedAt : 0;
@@ -992,7 +749,7 @@ async function submitPlan(event) {
   if ($("#submit-button").disabled) return;
   let livePayload;
   try {
-    livePayload = liveRequestPayload(validateEndpoints({ live: true }), selectedTravelDate());
+    livePayload = liveRequestPayload(validateEndpoints(), selectedTravelDate());
   } catch (error) {
     setPlanStatus(error.message, "error");
     return;
@@ -1008,14 +765,10 @@ async function submitPlan(event) {
   state.activeJourneyView = "direct";
   updateJourneyView();
   setPlanningBusy(true);
-  startPlanningDisplay("获取实时数据");
+  startPlanningDisplay("获取实时数据", "正在连接 12306…");
   try {
     beginBackgroundSearch();
     const estimate = await estimateLiveSearch(livePayload);
-    $("#loading-estimate").textContent = `首次查询预计搜索时间约 ${estimate.estimated_minutes} 分钟`;
-    if (state.backgroundSearchActive) {
-      beginBackgroundSearch(estimate.estimated_seconds);
-    }
     const started = await request("/api/live/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Ticket-Plan": "local-ui" },
@@ -1023,7 +776,7 @@ async function submitPlan(event) {
     });
     state.activeLiveJob = started.job_id;
     state.liveJobVersion = -1;
-    startPlanningDisplay("正在规划", `首次查询预计搜索时间约 ${estimate.estimated_minutes} 分钟`, true);
+    startPlanningDisplay("正在规划", `首轮区间查询约 ${estimate.estimated_minutes} 分钟，经停站查询另计`, true);
     $("#stop-search-button").disabled = false;
     let job = started;
     while (job.state === "running") {
@@ -1046,8 +799,9 @@ async function submitPlan(event) {
       cancelBackgroundSearch();
     } else {
       if (job.dataset) {
-        await refreshDatasetList(job.dataset, false);
-        renderResults(result);
+        const snapshot = await request(`/api/stations?dataset=${encodeURIComponent(job.dataset)}`);
+        $("#dataset-note").textContent = formatCollectionTime(snapshot.metadata.fetched_at);
+        $("#data-note").textContent = snapshot.metadata.notice || "";
       }
       setStatus("#search-status", `规划完成，共找到 ${result.count || 0} 条方案。`, "success");
       completeBackgroundSearch(result.count || 0);
@@ -1417,7 +1171,6 @@ document.querySelectorAll("[data-pick-mode]").forEach((button) => {
 });
 $("#max-transfers").addEventListener("change", updateTransferControls);
 $("#reset-button").addEventListener("click", resetForm);
-$("#refresh-static-button").addEventListener("click", refreshStaticNow);
 $("#stop-search-button").addEventListener("click", stopLiveSearch);
 $("#result-sort-field").addEventListener("change", renderSortedJourneys);
 $("#result-sort-direction").addEventListener("change", renderSortedJourneys);

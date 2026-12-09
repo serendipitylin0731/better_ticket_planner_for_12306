@@ -1,13 +1,10 @@
 # Android 个人侧载包
 
-该工程将现有铁路行程规划 Web UI 和 Python 后端一起打入单个 Android APK。WebView 从应用进程内的 `127.0.0.1` 随机端口加载页面；APK 仅包含 `arm64-v8a`，最低 API 24，并内置按 CC BY 4.0 发布的社区 GTFS 精简保底包供在线规划辅助使用（来源见包内 `SOURCE_AND_LICENSE.txt`）。应用每次启动或从后台重新进入前台时都会在后台尝试更新静态数据；更新失败时继续使用内置或上次成功的数据。辅助候选按用户选择的乘车日期读取 GTFS 日历；行程结果以 12306 查询或已缓存的实际车次为依据，不提供纯静态离线规划。用户在应用可见时发起实时规划后，可由 `dataSync` 前台服务维持后台查询；进行中的通知显示 24 小时制预计完成钟点，结束时同一通知更新为成功方案数或失败原因。Android 13 及以上需要用户允许通知权限。
+该工程使用 Chaquopy 将 Web UI、12306 适配器和路线规划器打包进 Android APK。WebView 从应用进程内的 `127.0.0.1` 随机端口加载，查询缓存存放在应用私有目录。APK 支持 `arm64-v8a`，最低 API 24。Android 13 及以上需授权通知才能查看后台搜索进度和结果。
 
-## 已生成文件
+## 安装包
 
-- `../dist/ticket-plan-hyperos-arm64-v1.0.5-debug.apk`
-- `../dist/ticket-plan-hyperos-arm64-v1.0.5-debug.apk.sha256`
-
-该包使用 Android 标准 debug 签名，仅用于个人手机侧载。若以后需要公开发布，应改用长期保存的 release 密钥并提高版本号。
+当前版本为 1.0.6，Android versionCode 为 40。APK 和 SHA-256 校验文件在主仓库的 Releases 中，使用 Android debug 签名供侧载。[GitHub Releases](https://github.com/serendipitylin0731/better_ticket_planner_for_12306/releases)
 
 ## 离线重建
 
